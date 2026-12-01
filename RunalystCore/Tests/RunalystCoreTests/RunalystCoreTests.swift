@@ -153,6 +153,44 @@ struct TrainingZoneCoreTests {
         #expect(TrainingZoneCore.defaultPaceForExperience("Intermediate") == 340.0)
         #expect(TrainingZoneCore.defaultPaceForExperience("Novice") == 400.0)
     }
+
+    @Test("Marathon and Fun goals with safe goal-pace bridging")
+    func marathonAndFunZoneCalculations() throws {
+        let anchor = 330.0 // 5:30/km
+        // Target pace 285.0 s/km (4:45/km) is much faster than anchor (330.0).
+        // Bridged anchor is capped at 5% faster: max(330 * 0.95 = 313.5, 285.0) = 313.5.
+        let marathonMatrix = TrainingZoneCore.calculateZones(
+            anchorPaceSecPerKm: anchor,
+            activeGoal: "Marathon",
+            targetPaceSecPerKm: 285.0
+        )
+
+        // Aerobic zones remain bound to current fitness anchor (330s)
+        #expect(marathonMatrix.zone1Recovery.lowSecPerKm == 390.0)
+        #expect(marathonMatrix.zone1Recovery.highSecPerKm == 420.0)
+        #expect(marathonMatrix.zone2AerobicBase.lowSecPerKm == 360.0)
+        #expect(marathonMatrix.zone2AerobicBase.highSecPerKm == 380.0)
+        #expect(marathonMatrix.zone3Steady.lowSecPerKm == 340.0)
+        #expect(marathonMatrix.zone3Steady.highSecPerKm == 355.0)
+
+        // Z4 Marathon threshold: qualityAnchor - 5.0 to qualityAnchor + 8.0 (308.5 to 321.5)
+        #expect(marathonMatrix.zone4Threshold.lowSecPerKm == 308.5)
+        #expect(marathonMatrix.zone4Threshold.highSecPerKm == 321.5)
+
+        // Z5 Marathon intervals: qualityAnchor - 15.0 to qualityAnchor - 5.0 (298.5 to 308.5)
+        #expect(marathonMatrix.zone5Interval.lowSecPerKm == 298.5)
+        #expect(marathonMatrix.zone5Interval.highSecPerKm == 308.5)
+
+        // Fun goal uses aerobic-friendly offsets
+        let funMatrix = TrainingZoneCore.calculateZones(
+            anchorPaceSecPerKm: anchor,
+            activeGoal: "Fun"
+        )
+        #expect(funMatrix.zone4Threshold.lowSecPerKm == 325.0) // 330 - 5
+        #expect(funMatrix.zone4Threshold.highSecPerKm == 340.0) // 330 + 10
+        #expect(funMatrix.zone5Interval.lowSecPerKm == 325.0) // 330 - 5
+        #expect(funMatrix.zone5Interval.highSecPerKm == 340.0) // 330 + 10
+    }
 }
 
 @Suite("GoalBenchmarkCore Tests")
@@ -187,5 +225,65 @@ struct GoalBenchmarkCoreTests {
         )
         #expect(exceedingBenchmark.weeklyVolumeStatus == .exceeding)
         #expect(exceedingBenchmark.volumeGapKm == 0.0)
+    }
+}
+
+@Suite("RunClassifierCore Confidence Gate Tests")
+struct RunClassifierCoreConfidenceGateTests {
+
+    @Test("Adjacent Easy Run and Steady Effort aerobic split passes without review when Z4 and paceCV are low")
+    func adjacentAerobicPairPasses() {
+        let probs: [String: Double] = [
+            "Steady Effort": 0.704,
+            "Easy Run": 0.281,
+            "Long Run": 0.014,
+            "Tempo Run": 0.001
+        ]
+        let resolution = RunClassifierCore.resolveConfidenceGate(
+            probabilities: probs,
+            percentZone4: 0.0,
+            paceCV: 0.041
+        )
+        #expect(resolution.resolvedLabel == "Steady Effort")
+        #expect(resolution.isReviewRequired == false)
+        #expect(resolution.effectiveConfidence >= 0.98)
+    }
+
+    @Test("Aerobic split with elevated Zone 4 or erratic paceCV still triggers Mixed Effort (Review)")
+    func aerobicPairWithHighStrainOrVarianceRequiresReview() {
+        let probs: [String: Double] = [
+            "Steady Effort": 0.65,
+            "Easy Run": 0.30
+        ]
+        let highZ4 = RunClassifierCore.resolveConfidenceGate(
+            probabilities: probs,
+            percentZone4: 0.12,
+            paceCV: 0.04
+        )
+        #expect(highZ4.resolvedLabel == "Mixed Effort (Review)")
+        #expect(highZ4.isReviewRequired == true)
+
+        let erraticPace = RunClassifierCore.resolveConfidenceGate(
+            probabilities: probs,
+            percentZone4: 0.0,
+            paceCV: 0.11
+        )
+        #expect(erraticPace.resolvedLabel == "Mixed Effort (Review)")
+        #expect(erraticPace.isReviewRequired == true)
+    }
+
+    @Test("Non-adjacent ambiguous split triggers Mixed Effort (Review)")
+    func nonAdjacentSplitRequiresReview() {
+        let probs: [String: Double] = [
+            "Easy Run": 0.55,
+            "Intervals": 0.40
+        ]
+        let resolution = RunClassifierCore.resolveConfidenceGate(
+            probabilities: probs,
+            percentZone4: 0.02,
+            paceCV: 0.04
+        )
+        #expect(resolution.resolvedLabel == "Mixed Effort (Review)")
+        #expect(resolution.isReviewRequired == true)
     }
 }

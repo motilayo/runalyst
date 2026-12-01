@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import SwiftData
-import WorkoutKit
 import RunalystCore
 
 extension RunDetailView {

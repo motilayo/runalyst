@@ -28,6 +28,8 @@ public struct TelemetryTick: Sendable, Equatable {
     public let gradeFraction: Double?
     /// Cumulative distance in meters from session start, if available.
     public let totalDistanceMeters: Double?
+    /// Whether the workout session is currently paused.
+    public let isPaused: Bool
 
     public init(
         elapsedSeconds: TimeInterval,
@@ -40,7 +42,8 @@ public struct TelemetryTick: Sendable, Equatable {
         verticalOscillationCm: Double? = nil,
         strideLengthMeters: Double? = nil,
         gradeFraction: Double? = nil,
-        totalDistanceMeters: Double? = nil
+        totalDistanceMeters: Double? = nil,
+        isPaused: Bool = false
     ) {
         self.elapsedSeconds = elapsedSeconds
         self.heartRateBPM = heartRateBPM
@@ -53,6 +56,7 @@ public struct TelemetryTick: Sendable, Equatable {
         self.strideLengthMeters = strideLengthMeters
         self.gradeFraction = gradeFraction
         self.totalDistanceMeters = totalDistanceMeters
+        self.isPaused = isPaused
     }
 
     /// Effective cadence, preferring the primary sensor over IMU fallback.
@@ -577,6 +581,9 @@ public struct TelemetryRingBuffer: Sendable {
 public enum TelemetryStalenessPolicy {
     /// Default maximum age (5.0 s) before a sensor sample is considered stale and emitted as `nil`.
     public static let defaultMaxSampleAgeSeconds: TimeInterval = 5.0
+
+    /// Live-workout maximum sample age (12.0 s) accommodating watchOS optical HR and indoor speed batching (5-8 s).
+    public static let liveWorkoutMaxSampleAgeSeconds: TimeInterval = 12.0
 
     /// Returns the metric value if it exists and was sampled within `maxAgeSeconds` of `currentElapsed`.
     /// Returns `nil` if the sample is missing, `sampleTimestamp` is missing, or the sample is older than `maxAgeSeconds`.

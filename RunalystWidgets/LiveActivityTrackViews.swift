@@ -3,9 +3,9 @@ import RunalystCore
 import SwiftUI
 import WidgetKit
 
-// MARK: - Lock Screen View 1: 3D 400m Stadium Track
+// MARK: - Lock Screen View 1: Horizontal 400m Track Bar
 
-/// Lock Screen View 1: Crisp flat 2D 400m oval with runner avatar, ghost pacer, and lap kinematics at true proportions.
+/// Lock Screen View 1: Horizontal 400m lap progress bar with runner avatar, ghost pacer, and lap kinematics.
 public struct LiveActivityTrackView: View {
     public let snapshot: WatchLiveRunSnapshot
 
@@ -14,99 +14,71 @@ public struct LiveActivityTrackView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Side-by-side Stadium Track & Lap Kinematics
-            HStack(alignment: .center, spacing: 12) {
-                // Left: 2D Flat Track Oval at True Proportions (132x48)
-                GeometryReader { geometry in
-                    let width = max(0, geometry.size.width - 20)
-                    let height = max(0, geometry.size.height - 12)
+        VStack(alignment: .leading, spacing: 5) {
+            // Row 1: Lap Header & Calibration / Active Block / Ghost Delta
+            HStack(alignment: .center, spacing: 6) {
+                Text(snapshot.trackSnapshot?.lapHeaderLabel ?? "Lap 1 • 0/400m")
+                    .font(.system(.subheadline, design: .rounded).bold().monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
-                    ZStack {
-                        // Track surface fill
-                        TrackOvalShape()
-                            .fill(Color.white.opacity(0.04))
+                Spacer(minLength: 6)
 
-                        // Track lane boundary
-                        TrackOvalShape()
-                            .stroke(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-
-                        // Start / Finish Line tick at top-center (0.50, 0.08)
-                        Rectangle()
-                            .fill(Color.white.opacity(0.70))
-                            .frame(width: 2, height: 10)
-                            .position(x: width * 0.50, y: height * 0.08)
-
-                        // Muted ghost pacer dot (omitted when calibrating or absent)
-                        if snapshot.phase != .calibrating, let ghostProg = snapshot.trackSnapshot?.ghostProgress {
-                            let ghostPoint = LiveTrackCore.trackOvalPoint(progress: ghostProg)
-                            Circle()
-                                .fill(Color.white.opacity(0.45))
-                                .frame(width: 8, height: 8)
-                                .position(x: ghostPoint.x * width, y: ghostPoint.y * height)
-                        }
-
-                        // Runner avatar positioned along the flat 2D oval
-                        RunnerTrackAvatarView(
-                            progress: snapshot.trackSnapshot?.lapProgress ?? 0.0,
-                            statusToken: snapshot.trackSnapshot?.statusToken ?? snapshot.biometricStatusToken,
-                            isPaused: snapshot.isPaused
-                        )
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                }
-                .frame(width: 132, height: 48)
-
-                // Right: Lap Header, Calibration / Ghost Delta, Active Block
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(snapshot.trackSnapshot?.lapHeaderLabel ?? "Lap 1 • 0/400m")
-                        .font(.system(.subheadline, design: .rounded).bold())
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-
-                    if snapshot.phase == .calibrating {
-                        if let calProg = snapshot.calibrationProgress {
-                            ProgressView(value: min(max(calProg, 0.0), 1.0))
-                                .tint(Color(token: .calibratingBlue))
-                        } else {
-                            Text("Calibrating")
-                                .font(.system(.caption2, design: .rounded).bold())
-                                .foregroundStyle(Color(token: .calibratingBlue))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                    } else if let deltaLabel = snapshot.trackSnapshot?.ghostDeltaLabel, !deltaLabel.isEmpty {
-                        Text(deltaLabel)
+                if snapshot.phase == .calibrating {
+                    if let calProg = snapshot.calibrationProgress {
+                        let pct = Int((min(max(calProg, 0.0), 1.0) * 100.0).rounded())
+                        Text("Calibrating \(pct)%")
+                            .font(.system(.caption2, design: .rounded).bold().monospacedDigit())
+                            .foregroundStyle(Color(token: .calibratingBlue))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("Calibrating")
                             .font(.system(.caption2, design: .rounded).bold())
-                            .foregroundStyle(Color(token: snapshot.trackSnapshot?.statusToken ?? snapshot.biometricStatusToken))
+                            .foregroundStyle(Color(token: .calibratingBlue))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
+                } else if let badge = snapshot.activeBlockBadge {
+                    HStack(spacing: 6) {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(token: snapshot.biometricStatusToken).opacity(0.20))
+                            .foregroundStyle(Color(token: snapshot.biometricStatusToken))
+                            .clipShape(Capsule())
 
-                    if let badge = snapshot.activeBlockBadge {
-                        HStack(spacing: 6) {
-                            Text(badge)
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color(token: snapshot.biometricStatusToken).opacity(0.20))
-                                .foregroundStyle(Color(token: snapshot.biometricStatusToken))
-                                .clipShape(Capsule())
-
-                            if let remaining = snapshot.activeBlockRemainingFormatted {
-                                Text(remaining)
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
+                        if let remaining = snapshot.activeBlockRemainingFormatted {
+                            Text(remaining)
+                                .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                     }
+                } else if let deltaLabel = snapshot.trackSnapshot?.ghostDeltaLabel, !deltaLabel.isEmpty {
+                    Text(deltaLabel)
+                        .font(.system(.caption2, design: .rounded).bold())
+                        .foregroundStyle(Color(token: snapshot.trackSnapshot?.statusToken ?? snapshot.biometricStatusToken))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            // Row 2: Full-width horizontal 400m lap bar (matching Dynamic Island)
+            let isGhostVisible = snapshot.trackSnapshot?.isGhostVisible ?? (snapshot.trackSnapshot?.ghostProgress != nil)
+            DynamicIslandTrackDotView(
+                lapProgress: snapshot.trackSnapshot?.lapProgress ?? 0.0,
+                ghostProgress: (snapshot.phase == .calibrating || !isGhostVisible)
+                    ? nil
+                    : snapshot.trackSnapshot?.ghostProgress,
+                statusToken: snapshot.trackSnapshot?.statusToken ?? snapshot.biometricStatusToken,
+                isPaused: snapshot.isPaused
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 22)
 
             // Sub-bar: Pace, Cadence, HR readouts
             HStack {

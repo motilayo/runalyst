@@ -4,7 +4,7 @@ import Foundation
 
 /// Versioned payload transferred from iPhone to Apple Watch via `WCSession.updateApplicationContext`.
 public struct WatchPacingContext: Sendable, Codable, Equatable {
-    public static let currentSchemaVersion: Int = 1
+    public static let currentSchemaVersion: Int = 2
 
     /// Schema version for forward-compatibility validation.
     public let schemaVersion: Int
@@ -18,6 +18,10 @@ public struct WatchPacingContext: Sendable, Codable, Equatable {
     public let useMetricSystem: Bool?
     /// Whether spoken pacing audio cues are enabled on watch.
     public let watchVoiceCuesEnabled: Bool?
+    /// Whether today's prescribed session has already been completed and logged.
+    public let isTodayCompleted: Bool
+    /// Concise completed-run summary shown on the watch companion card (e.g. "5.2 km • 28:14").
+    public let completedSummaryLabel: String?
 
     public init(
         schemaVersion: Int = WatchPacingContext.currentSchemaVersion,
@@ -25,7 +29,9 @@ public struct WatchPacingContext: Sendable, Codable, Equatable {
         intent: PacingSessionIntent,
         isIndoorPreferred: Bool? = nil,
         useMetricSystem: Bool? = nil,
-        watchVoiceCuesEnabled: Bool? = nil
+        watchVoiceCuesEnabled: Bool? = nil,
+        isTodayCompleted: Bool = false,
+        completedSummaryLabel: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.profile = profile
@@ -33,6 +39,43 @@ public struct WatchPacingContext: Sendable, Codable, Equatable {
         self.isIndoorPreferred = isIndoorPreferred
         self.useMetricSystem = useMetricSystem
         self.watchVoiceCuesEnabled = watchVoiceCuesEnabled
+        self.isTodayCompleted = isTodayCompleted
+        self.completedSummaryLabel = completedSummaryLabel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case profile
+        case intent
+        case isIndoorPreferred
+        case useMetricSystem
+        case watchVoiceCuesEnabled
+        case isTodayCompleted
+        case completedSummaryLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.profile = try container.decode(AthleteCalibrationProfile.self, forKey: .profile)
+        self.intent = try container.decode(PacingSessionIntent.self, forKey: .intent)
+        self.isIndoorPreferred = try container.decodeIfPresent(Bool.self, forKey: .isIndoorPreferred)
+        self.useMetricSystem = try container.decodeIfPresent(Bool.self, forKey: .useMetricSystem)
+        self.watchVoiceCuesEnabled = try container.decodeIfPresent(Bool.self, forKey: .watchVoiceCuesEnabled)
+        self.isTodayCompleted = try container.decodeIfPresent(Bool.self, forKey: .isTodayCompleted) ?? false
+        self.completedSummaryLabel = try container.decodeIfPresent(String.self, forKey: .completedSummaryLabel)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(profile, forKey: .profile)
+        try container.encode(intent, forKey: .intent)
+        try container.encodeIfPresent(isIndoorPreferred, forKey: .isIndoorPreferred)
+        try container.encodeIfPresent(useMetricSystem, forKey: .useMetricSystem)
+        try container.encodeIfPresent(watchVoiceCuesEnabled, forKey: .watchVoiceCuesEnabled)
+        try container.encode(isTodayCompleted, forKey: .isTodayCompleted)
+        try container.encodeIfPresent(completedSummaryLabel, forKey: .completedSummaryLabel)
     }
 
     /// Whether the watch app's compiled runtime supports this schema version.
@@ -101,6 +144,8 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
     public let isIndoorPreferred: Bool
     public let isPhoneSessionSynced: Bool
     public let isUserIntentOverride: Bool
+    public let isTodayCompleted: Bool
+    public let completedSummaryLabel: String?
 
     public var hasPrescribedDrill: Bool {
         intent.prescribedDrillTitle != nil
@@ -148,7 +193,9 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
         requiresTargetPacePicker: Bool? = nil,
         isIndoorPreferred: Bool = false,
         isPhoneSessionSynced: Bool = false,
-        isUserIntentOverride: Bool = false
+        isUserIntentOverride: Bool = false,
+        isTodayCompleted: Bool = false,
+        completedSummaryLabel: String? = nil
     ) {
         self.profile = profile
         self.intent = intent
@@ -156,6 +203,8 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
         self.isIndoorPreferred = isIndoorPreferred
         self.isPhoneSessionSynced = isPhoneSessionSynced
         self.isUserIntentOverride = isUserIntentOverride
+        self.isTodayCompleted = isTodayCompleted
+        self.completedSummaryLabel = completedSummaryLabel
     }
 
     /// Derives a session configuration tailored to a user-selected running intent and optional selected pace.
@@ -172,7 +221,7 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
         selectedPace: Int? = nil,
         isExplicitOverride: Bool = false
     ) -> WatchResolvedSessionConfig {
-        guard let runIntent, (runIntent != .adaptiveBase || isExplicitOverride) else {
+        guard let runIntent, runIntent != .adaptiveBase || isExplicitOverride else {
             let effectivePace = selectedPace ?? intent.targetPaceSecondsPerKm
             let preservedIntent = PacingSessionIntent(
                 targetPaceSecondsPerKm: effectivePace,
@@ -183,7 +232,8 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
                 prescribedDrillId: intent.prescribedDrillId,
                 targetCadenceSPM: intent.targetCadenceSPM,
                 prescribedDurationMinutes: intent.prescribedDurationMinutes,
-                readinessHint: intent.readinessHint
+                readinessHint: intent.readinessHint,
+                sessionPlan: intent.sessionPlan
             )
             return WatchResolvedSessionConfig(
                 profile: profile,
@@ -191,7 +241,9 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
                 requiresTargetPacePicker: false,
                 isIndoorPreferred: isIndoorPreferred,
                 isPhoneSessionSynced: isPhoneSessionSynced,
-                isUserIntentOverride: false
+                isUserIntentOverride: false,
+                isTodayCompleted: isTodayCompleted,
+                completedSummaryLabel: completedSummaryLabel
             )
         }
 
@@ -216,7 +268,9 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
                 requiresTargetPacePicker: false,
                 isIndoorPreferred: isIndoorPreferred,
                 isPhoneSessionSynced: isPhoneSessionSynced,
-                isUserIntentOverride: false
+                isUserIntentOverride: false,
+                isTodayCompleted: isTodayCompleted,
+                completedSummaryLabel: completedSummaryLabel
             )
         }
 
@@ -230,7 +284,8 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
             prescribedDrillId: nil,
             targetCadenceSPM: nil,
             prescribedDurationMinutes: nil,
-            readinessHint: intent.readinessHint
+            readinessHint: intent.readinessHint,
+            sessionPlan: nil
         )
 
         return WatchResolvedSessionConfig(
@@ -239,7 +294,9 @@ public struct WatchResolvedSessionConfig: Sendable, Equatable {
             requiresTargetPacePicker: false,
             isIndoorPreferred: isIndoorPreferred,
             isPhoneSessionSynced: isPhoneSessionSynced,
-            isUserIntentOverride: isPhoneSessionSynced
+            isUserIntentOverride: isPhoneSessionSynced,
+            isTodayCompleted: isTodayCompleted,
+            completedSummaryLabel: completedSummaryLabel
         )
     }
 }

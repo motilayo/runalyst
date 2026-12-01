@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import RunalystCore
 import SwiftData
 #if canImport(FoundationModels)
 import FoundationModels
@@ -11,6 +12,14 @@ private let logger = Logger(subsystem: "com.runalyzer.Runalyzer", category: "Run
 @ModelActor
 
 actor RunAnalyzerActor {
+    #if DEBUG
+    func deterministicPromptContexts(for runID: PersistentIdentifier) -> (cadenceContext: String, directiveContext: String)? {
+        guard let run = modelContext.model(for: runID) as? RunRecord else { return nil }
+        guard let prepared = prepareRunData(for: run) else { return nil }
+        return (prepared.runData.cadenceContext, prepared.runData.directiveContext)
+    }
+    #endif
+
     func generateAnalysis(for runID: PersistentIdentifier, force: Bool = false) async {
         guard let run = modelContext.model(for: runID) as? RunRecord else { return }
 
@@ -29,10 +38,99 @@ actor RunAnalyzerActor {
             return
         }
 
+        guard let prepared = prepareRunData(for: run) else { return }
+        let targetDate = prepared.targetDate
+        let thirtyDayCadence = prepared.thirtyDayCadence
+        let runData = prepared.runData
+
+        do {
+            let payload = try await CoachingEngine.shared.generateInsight(for: runData)
+
+            let insight = CoachingInsight(
+                headline: payload.headline,
+                longitudinalObservation: payload.observation
+            )
+            modelContext.insert(insight)
+
+            let isOlderThan7Days = (Calendar.current.dateComponents([.day], from: targetDate, to: Date()).day ?? 0) > 7
+
+            var drillRecs: [DrillRecommendation] = []
+            if !isOlderThan7Days {
+                for (index, suggestedDrill) in payload.drills.enumerated() {
+                    let titleResolvedId = PreRunDrillId.resolve(from: suggestedDrill.drillTitle)
+                        ?? PreRunDrillId.allCases.first(where: {
+                            $0.rawValue.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle) == .orderedSame ||
+                            $0.title.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle) == .orderedSame ||
+                            $0.title.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle.replacingOccurrences(of: "_", with: " ")) == .orderedSame
+                        })
+                    let preRunId = titleResolvedId
+                        ?? PreRunDrillId(rawValue: suggestedDrill.preRunDrillId)
+                        ?? PreRunDrillId.resolve(from: suggestedDrill.preRunDrillId)
+                        ?? .strides
+                    let template = DrillTemplate.template(for: preRunId)
+                    let cleanDrillTitle = (titleResolvedId != nil ? PreRunDrillId.canonicalDrillTitle(for: suggestedDrill.drillTitle) : nil)
+                        ?? template.title
+                    let effectiveCadence = max(thirtyDayCadence, Int(run.workingAvgCadence))
+                    let computedTarget = template.calculateTargetCadence(effectiveCadence)
+                    let preRunDrill = PreRunDrill(id: preRunId, previousCadence: effectiveCadence, targetCadence: computedTarget)
+
+                    let targetCadenceStr = preRunDrill.computedCadence.map { "\($0) SPM" }
+
+                    // Prescriptive somatic cue (form, breathing, posture) without conflicting workout plan stats
+                    let templateCue = template.generateInstructionalCue(computedTarget)
+                    let drillCueText: String
+                    if !suggestedDrill.drillCues.isEmpty && !suggestedDrill.drillCues.localizedCaseInsensitiveContains("spm") {
+                        drillCueText = suggestedDrill.drillCues
+                    } else {
+                        drillCueText = templateCue
+                    }
+
+                    let drill = DrillRecommendation(
+                        drillTitle: cleanDrillTitle,
+                        preRunDrillId: preRunId.rawValue,
+                        drillPurpose: suggestedDrill.drillPurpose.isEmpty ? template.defaultPurpose : suggestedDrill.drillPurpose,
+                        drillWork: preRunDrill.defaultWorkString,
+                        drillCues: drillCueText,
+                        drillEffort: preRunDrill.defaultEffortString,
+                        drillRecovery: preRunDrill.defaultRecoveryString,
+                        targetCadence: targetCadenceStr,
+                        previousCadence: preRunDrill.previousCadence,
+                        isCompleted: false,
+                        orderIndex: index
+                    )
+                    modelContext.insert(drill)
+                    drillRecs.append(drill)
+                }
+            }
+            insight.drillRecommendations = drillRecs
+
+            if let oldInsight = run.insight {
+                if let oldDrills = oldInsight.drillRecommendations {
+                    for oldDrill in oldDrills {
+                        modelContext.delete(oldDrill)
+                    }
+                }
+                if let legacyDrill = oldInsight.drillRecommendation {
+                    modelContext.delete(legacyDrill)
+                }
+                modelContext.delete(oldInsight)
+            }
+            run.insight = insight
+            try modelContext.save()
+            await MainActor.run {
+                DailyTrainingStateStore.shared.invalidate()
+            }
+
+        } catch {
+            print("AI Generation Failed: \(error)")
+        }
+    }
+
+    private func prepareRunData(for run: RunRecord) -> (runData: RunDataForAI, targetDate: Date, thirtyDayCadence: Int)? {
         let targetDate = run.date
         let targetID = run.id
         guard let thirtyDaysAgo = Calendar.current.date(byAdding: .day, value: -30, to: targetDate) else {
-            return
+            return nil
         }
 
         let descriptor = FetchDescriptor<RunRecord>(
@@ -45,7 +143,7 @@ actor RunAnalyzerActor {
                 avgPace: stats.avgPace,
                 avgCadence: stats.avgCadence,
                 avgHR: stats.avgHR,
-                avgOscillation: stats.avgOscillation ?? 9.5,
+                avgOscillation: stats.avgOscillation,
                 avgStrideLength: stats.avgStrideLength
             )
         }
@@ -64,25 +162,17 @@ actor RunAnalyzerActor {
         if let base = baseline {
             let cadenceDelta = run.workingAvgCadence - base.avgCadence
             let isRecoveryRun = run.detectedTypeRaw == "Recovery Run" || (run.percentZone4 <= 0.02 && run.workingAvgHeartRate > 0 && run.workingAvgHeartRate <= 135)
-            let effectiveFloor = isRecoveryRun ? Double(athleteFloor - 10) : Double(athleteFloor)
-            let isSubFloor = run.workingAvgCadence < effectiveFloor
-            let isCadenceImproved = (cadenceDelta >= 0 || run.workingAvgCadence >= 170) && !isSubFloor
-            let cadenceSummary: String
-            if isRecoveryRun {
-                cadenceSummary = "Cadence averaged \(Int(run.workingAvgCadence)) SPM during this active recovery session. Effort and heart rate were kept low to flush fatigue without mechanical strain."
-            } else if isSubFloor {
-                cadenceSummary = "Cadence was \(Int(run.workingAvgCadence)) SPM (BELOW the \(Int(effectiveFloor)) SPM floor). Turnover is slow with prolonged ground contact; DO NOT praise form or turnover precision."
-            } else if isCadenceImproved {
-                if run.workingAvgCadence >= 170 && cadenceDelta < 0 {
-                    cadenceSummary = "Cadence averaged an optimal \(Int(run.workingAvgCadence)) SPM, maintaining strong turnover above the 170 SPM efficiency zone despite a slight drop."
-                } else if cadenceDelta > 0 {
-                    cadenceSummary = "Cadence increased by \(Int(cadenceDelta)) SPM, showing lighter foot turnover and reduced impact."
-                } else {
-                    cadenceSummary = "Cadence held steady at \(Int(run.workingAvgCadence)) SPM, matching baseline."
-                }
-            } else {
-                cadenceSummary = "Cadence dropped by \(Int(abs(cadenceDelta))) SPM, indicating slower turnover or longer ground contact."
-            }
+            let isIndoorRun = run.isIndoor ?? false
+            let currentOscVal = run.workingAvgVerticalOscillation ?? run.rawAvgVerticalOscillation
+            let hasGroundContactSensor = run.dataSourceRaw?.lowercased() == "footpod"
+                || (!isIndoorRun && currentOscVal != nil)
+            let cadenceSummary = PhysiologicalDiagnosisCore.cadencePromptSummary(
+                workingCadence: run.workingAvgCadence,
+                baselineCadence: base.avgCadence,
+                cadenceFloor: athleteFloor,
+                isRecoveryRun: isRecoveryRun,
+                hasGroundContactSensor: hasGroundContactSensor
+            )
             let currentVR = run.verticalRatio
             let currentStride = run.workingAvgStrideLength ?? run.rawAvgStrideLength
             let baseStride = base.avgStrideLength
@@ -99,7 +189,6 @@ actor RunAnalyzerActor {
                 return 0.0
             }()
 
-            let currentOscVal = run.workingAvgVerticalOscillation ?? run.rawAvgVerticalOscillation
             var formTelemetry: [String] = []
             if let stride = currentStride {
                 formTelemetry.append(String(format: "%.2fm stride", stride))
@@ -142,8 +231,6 @@ actor RunAnalyzerActor {
 
             let isTrueOverstriding = (run.workingAvgCadence < 155 && (currentVR ?? 0) > 9.5) ||
                                      ((currentOscVal ?? 0) > 10.0 && strideDeltaPercent > 0.05)
-
-            let isIndoorRun = run.isIndoor ?? false
 
             if isIndoorRun {
                 // Treadmill Pace Strain vs Efficiency & Cardiac Drift Tolerance:
@@ -227,15 +314,19 @@ actor RunAnalyzerActor {
                 }
             }
 
-            let currentOsc = run.workingAvgVerticalOscillation ?? run.rawAvgVerticalOscillation ?? 9.5
-            let baseOsc = baseline?.avgOscillation ?? 9.5
-            let oscDelta = currentOsc - baseOsc
-            let oscDeltaStr = String(format: "%+.1f", oscDelta)
+            let verticalFormLine: String
+            if let currentOsc = run.workingAvgVerticalOscillation ?? run.rawAvgVerticalOscillation,
+               let baseOsc = baseline?.avgOscillation {
+                let oscDelta = currentOsc - baseOsc
+                let oscDeltaStr = String(format: "%+.1f", oscDelta)
+                verticalFormLine = "\nVERTICAL_FORM: \(oscDeltaStr) cm change."
+            } else {
+                verticalFormLine = ""
+            }
 
             directiveContext = """
             DRILL_EVALUATION: The runner completed their prescribed \(drillTitle) drill.
-            TARGET: \(targetCadenceStr) | ACTUAL: \(actualCadence) SPM (\(inTargetStr)).
-            VERTICAL_FORM: \(oscDeltaStr) cm change.
+            TARGET: \(targetCadenceStr) | ACTUAL: \(actualCadence) SPM (\(inTargetStr)).\(verticalFormLine)
             DIRECTIVE: Commend turnover discipline and form adherence. Speak directly to drill technique and rhythm stability.
             """
         } else if let lastRun = priorRuns.sorted(by: { $0.date > $1.date }).first,
@@ -286,87 +377,20 @@ actor RunAnalyzerActor {
         let workoutType = run.detectedTypeRaw
         let currentGoal = UserDefaults.standard.string(forKey: "trainingGoal") ?? "Base Building"
 
-        do {
-            let runData = RunDataForAI(
-                workoutType: workoutType,
-                runnerGoal: currentGoal,
-                directiveContext: directiveContext,
-                paceContext: paceContext,
-                hrContext: hrContext,
-                cadenceContext: cadenceContext,
-                zone4Context: zone4Context,
-                cvContext: cvContext,
-                slopeContext: slopeContext,
-                intervalCadence: "\(intervalTarget)",
-                recoveryCadence: "\(recoveryTarget)",
-                isIndoor: run.isIndoor ?? false
-            )
-
-            let payload = try await CoachingEngine.shared.generateInsight(for: runData)
-
-            let insight = CoachingInsight(
-                headline: payload.headline,
-                longitudinalObservation: payload.observation
-            )
-            modelContext.insert(insight)
-
-            let isOlderThan7Days = (Calendar.current.dateComponents([.day], from: targetDate, to: Date()).day ?? 0) > 7
-
-            var drillRecs: [DrillRecommendation] = []
-            if !isOlderThan7Days {
-                for (index, suggestedDrill) in payload.drills.enumerated() {
-                    let preRunId = PreRunDrillId(rawValue: suggestedDrill.preRunDrillId)
-                        ?? PreRunDrillId.allCases.first(where: {
-                            $0.rawValue.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle) == .orderedSame ||
-                            $0.title.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle) == .orderedSame ||
-                            $0.title.localizedCaseInsensitiveCompare(suggestedDrill.drillTitle.replacingOccurrences(of: "_", with: " ")) == .orderedSame
-                        })
-                        ?? .strides
-                    let template = DrillTemplate.template(for: preRunId)
-                    let cleanDrillTitle = PreRunDrillId.canonicalDrillTitle(for: suggestedDrill.drillTitle)
-                        ?? template.title
-                    let effectiveCadence = max(thirtyDayCadence, Int(run.workingAvgCadence))
-                    let computedTarget = template.calculateTargetCadence(effectiveCadence)
-                    let preRunDrill = PreRunDrill(id: preRunId, previousCadence: effectiveCadence, targetCadence: computedTarget)
-
-                    let targetCadenceStr = preRunDrill.computedCadence.map { "\($0) SPM" }
-
-                    // Prescriptive somatic cue (form, breathing, posture) without conflicting workout plan stats
-                    let templateCue = template.generateInstructionalCue(computedTarget)
-                    let drillCueText: String
-                    if !suggestedDrill.drillCues.isEmpty && !suggestedDrill.drillCues.localizedCaseInsensitiveContains("spm") {
-                        drillCueText = suggestedDrill.drillCues
-                    } else {
-                        drillCueText = templateCue
-                    }
-
-                    let drill = DrillRecommendation(
-                        drillTitle: cleanDrillTitle,
-                        preRunDrillId: preRunId.rawValue,
-                        drillPurpose: suggestedDrill.drillPurpose.isEmpty ? template.defaultPurpose : suggestedDrill.drillPurpose,
-                        drillWork: preRunDrill.defaultWorkString,
-                        drillCues: drillCueText,
-                        drillEffort: preRunDrill.defaultEffortString,
-                        drillRecovery: preRunDrill.defaultRecoveryString,
-                        targetCadence: targetCadenceStr,
-                        previousCadence: preRunDrill.previousCadence,
-                        isCompleted: false,
-                        orderIndex: index
-                    )
-                    modelContext.insert(drill)
-                    drillRecs.append(drill)
-                }
-            }
-            insight.drillRecommendations = drillRecs
-
-            run.insight = insight
-            try modelContext.save()
-            await MainActor.run {
-                DailyTrainingStateStore.shared.invalidate()
-            }
-
-        } catch {
-            print("AI Generation Failed: \(error)")
-        }
+        let runData = RunDataForAI(
+            workoutType: workoutType,
+            runnerGoal: currentGoal,
+            directiveContext: directiveContext,
+            paceContext: paceContext,
+            hrContext: hrContext,
+            cadenceContext: cadenceContext,
+            zone4Context: zone4Context,
+            cvContext: cvContext,
+            slopeContext: slopeContext,
+            intervalCadence: "\(intervalTarget)",
+            recoveryCadence: "\(recoveryTarget)",
+            isIndoor: run.isIndoor ?? false
+        )
+        return (runData, targetDate, thirtyDayCadence)
     }
 }

@@ -222,6 +222,28 @@ struct PacingSignalCoreTests {
         #expect(TelemetryStalenessPolicy.validValue(155.0, sampleTimestamp: nil, currentElapsed: 11.0) == nil)
     }
 
+    @Test("TelemetryStalenessPolicy: liveWorkoutMaxSampleAgeSeconds is 12.0s for watchOS batching")
+    func testLiveWorkoutStalenessPolicy() {
+        #expect(TelemetryStalenessPolicy.defaultMaxSampleAgeSeconds == 5.0)
+        #expect(TelemetryStalenessPolicy.liveWorkoutMaxSampleAgeSeconds == 12.0)
+
+        let batched = TelemetryStalenessPolicy.validValue(
+            152.0,
+            sampleTimestamp: 10.0,
+            currentElapsed: 18.0,
+            maxAgeSeconds: TelemetryStalenessPolicy.liveWorkoutMaxSampleAgeSeconds
+        )
+        #expect(batched == 152.0)
+
+        let expired = TelemetryStalenessPolicy.validValue(
+            152.0,
+            sampleTimestamp: 10.0,
+            currentElapsed: 22.1,
+            maxAgeSeconds: TelemetryStalenessPolicy.liveWorkoutMaxSampleAgeSeconds
+        )
+        #expect(expired == nil)
+    }
+
     @Test("TelemetryStalenessPolicy: computeGradeFraction computes slope and guards tiny distance")
     func testComputeGradeFraction() {
         // +4m altitude over 100m distance = 0.04 (4% grade)
@@ -233,4 +255,3 @@ struct PacingSignalCoreTests {
         #expect(stationary == nil)
     }
 }
-

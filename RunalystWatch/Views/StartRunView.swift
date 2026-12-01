@@ -31,16 +31,21 @@ public struct StartRunView: View {
     }
 
     private var heroAccentColor: Color {
-        resolvedConfig.hasPrescribedDrill ? WatchColor.cadence : WatchColor.companionAccent
+        let config = resolvedConfig
+        if config.isTodayCompleted || config.hasPrescribedDrill {
+            return WatchColor.cadence
+        }
+        return WatchColor.companionAccent
     }
 
     public var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            WatchAmbientAuraBackground(color: heroAccentColor, intensity: 0.24)
+                .animation(.easeInOut(duration: 0.35), value: heroAccentColor)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 14) {
                         if let startError = workoutManager.lastStartError {
                             Text(startError)
                                 .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -55,12 +60,11 @@ public struct StartRunView: View {
 
                         heroCard
                             .id("heroCard")
-                            .containerRelativeFrame(.vertical, alignment: .center)
 
                         runIntentSelector(scrollProxy: proxy)
                     }
                     .padding(.horizontal, 6)
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                     .padding(.bottom, 12)
                 }
                 .onChange(of: WatchContextStore.shared.cachedContext) { _, _ in
@@ -73,6 +77,7 @@ public struct StartRunView: View {
                 }
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             if workoutManager.sessionState == .running || workoutManager.sessionState == .paused {
                 workoutManager.isNavigatingToGauge = true
@@ -90,6 +95,11 @@ public struct StartRunView: View {
             if !hasUserManuallySelectedLocation { selectedLocation = newLoc }
         }
         .task {
+            #if DEBUG
+            if WindTunnelWatchDriver.isActive {
+                return
+            }
+            #endif
             if ProcessInfo.processInfo.environment["RUNALYST_PREVIEW_SCREEN"] == nil {
                 _ = await workoutManager.requestAuthorizationIfNeeded()
             }
@@ -105,125 +115,217 @@ public struct StartRunView: View {
     // MARK: - Subviews
 
     private var heroCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let config = resolvedConfig
+        let presentation = config.companionPresentation
+        let sessionPlan = config.intent.sessionPlan
+        let showSubtitle = presentation.isTodayCompleted || (sessionPlan?.segments.isEmpty ?? true)
+
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                ZStack {
-                    Circle().fill(heroAccentColor.opacity(0.15)).frame(width: 20, height: 20)
-                    Image(systemName: resolvedConfig.hasPrescribedDrill ? WatchIcon.drill : WatchIcon.companion)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(heroAccentColor)
+                if presentation.isTodayCompleted {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(WatchColor.cadence)
+                } else {
+                    ZStack {
+                        Circle().fill(heroAccentColor.opacity(0.15)).frame(width: 20, height: 20)
+                        Image(systemName: config.hasPrescribedDrill ? WatchIcon.drill : WatchIcon.companion)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(heroAccentColor)
+                    }
                 }
 
-                Text(resolvedConfig.sessionHeaderBadgeText)
+                Text(presentation.eyebrowLabel)
                     .font(.system(size: 9, weight: .bold, design: .rounded))
                     .foregroundStyle(heroAccentColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                if let duration = resolvedConfig.durationFormatted {
+                if !presentation.isTodayCompleted, let duration = config.durationFormatted {
                     Text(duration.uppercased())
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.09))
+                        .clipShape(Capsule())
                 }
             }
 
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(resolvedConfig.sessionTitle)
-                        .font(.system(size: 17, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(presentation.headlineTitle)
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    Text(resolvedConfig.sessionSubtitle)
+                if showSubtitle {
+                    Text(presentation.subtitle)
                         .font(.system(size: 11.5, design: .rounded))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 4)
+            if !presentation.isTodayCompleted, let sessionPlan {
+                if sessionPlan.segments.count > 1 {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(sessionPlan.segments) { segment in
+                            let isDrill = segment.role == .primer
+                            HStack(spacing: 6) {
+                                Text("\(Int((Double(segment.durationSeconds) / 60.0).rounded()))m")
+                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isDrill ? heroAccentColor : .white.opacity(0.88))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(isDrill ? heroAccentColor.opacity(0.22) : Color.white.opacity(0.12))
+                                    .clipShape(Capsule())
 
-                startWorkoutPlayButton
+                                Text(segment.title)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                        }
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(heroAccentColor.opacity(0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else if !sessionPlan.orderedSummaryText.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(heroAccentColor)
+                        Text(sessionPlan.orderedSummaryText)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(heroAccentColor.opacity(0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
 
-            Spacer(minLength: 2)
+            startWorkoutCtaButton(presentation: presentation, config: config)
 
-            HStack(spacing: 0) {
-                heroStatColumn(
-                    icon: WatchIcon.pace,
-                    label: "PACE",
-                    value: resolvedConfig.targetPaceFormatted(useMetric: useMetricSystem),
-                    iconColor: WatchColor.pace
-                )
-                Divider().frame(height: 20).opacity(0.25)
-                heroStatColumn(
-                    icon: WatchIcon.cadence,
-                    label: "CADENCE",
-                    value: resolvedConfig.targetCadencePillText,
-                    iconColor: WatchColor.cadence
-                )
-                Divider().frame(height: 20).opacity(0.25)
-                heroStatColumn(
-                    icon: WatchIcon.heartRate,
-                    label: "MAX HR",
-                    value: resolvedConfig.aerobicCeilingPillText,
-                    iconColor: WatchColor.heartRate
-                )
+            if presentation.showsTargetStrip {
+                HStack(spacing: 0) {
+                    heroStatColumn(
+                        icon: WatchIcon.pace,
+                        label: "PACE",
+                        value: config.targetPaceFormatted(useMetric: useMetricSystem),
+                        iconColor: WatchColor.pace
+                    )
+                    Divider().frame(height: 20).opacity(0.25)
+                    heroStatColumn(
+                        icon: WatchIcon.cadence,
+                        label: "CADENCE",
+                        value: config.targetCadencePillText,
+                        iconColor: WatchColor.cadence
+                    )
+                    Divider().frame(height: 20).opacity(0.25)
+                    heroStatColumn(
+                        icon: WatchIcon.heartRate,
+                        label: "MAX HR",
+                        value: config.aerobicCeilingPillText,
+                        iconColor: WatchColor.heartRate
+                    )
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 4)
+                .background(Color.white.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 4)
-            .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
-
-            Spacer(minLength: 2)
 
             locationSelector
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .watchLiquidGlass(accent: heroAccentColor, cornerRadius: 14, isProminent: true)
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .watchLiquidGlass(accent: heroAccentColor, cornerRadius: 16, isProminent: true)
     }
 
-    private var startWorkoutPlayButton: some View {
-        Button {
+    private func startWorkoutCtaButton(
+        presentation: WatchCompanionPresentation,
+        config: WatchResolvedSessionConfig
+    ) -> some View {
+        let ctaTint = config.hasPrescribedDrill ? heroAccentColor : WatchColor.cadence
+        return Button {
             Task {
                 await workoutManager.startWorkout(
                     location: selectedLocation,
                     intent: selectedIntentOverride,
-                    targetPaceSecondsPerKm: resolvedConfig.intent.targetPaceSecondsPerKm,
+                    targetPaceSecondsPerKm: config.intent.targetPaceSecondsPerKm,
                     viewModel: pacingViewModel
                 )
                 workoutManager.isNavigatingToGauge = true
             }
         } label: {
-            ZStack {
-                Circle()
-                    .fill(WatchColor.cadence)
-                    .frame(width: 38, height: 38)
+            HStack(spacing: 6) {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.black)
-                    .offset(x: 1)
+                    .font(.system(size: presentation.isTodayCompleted ? 12 : 13, weight: .bold))
+                Text(presentation.primaryButtonTitle)
+                    .font(.system(
+                        size: presentation.isTodayCompleted ? 13 : 14,
+                        weight: presentation.isTodayCompleted ? .semibold : .bold,
+                        design: .rounded
+                    ))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .frame(width: 44, height: 44)
-            .contentShape(Circle())
+            .foregroundStyle(presentation.isTodayCompleted ? .white : .black)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background {
+                if presentation.isTodayCompleted {
+                    Capsule().fill(Color.white.opacity(0.12))
+                } else {
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [ctaTint, ctaTint.opacity(0.84)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+            .clipShape(Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(resolvedConfig.primaryCtaTitle)
+        .accessibilityLabel(presentation.primaryButtonTitle)
     }
 
     private func heroStatColumn(icon: String, label: String, value: String, iconColor: Color) -> some View {
         VStack(spacing: 2) {
-            HStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 7.5, weight: .bold)).foregroundStyle(iconColor)
-                Text(label).font(.system(size: 8.5, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
+            HStack(spacing: 2.5) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(iconColor)
+                Text(label)
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             Text(value)
-                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .font(.system(size: 12.0, weight: .bold, design: .rounded))
                 .monospacedDigit().foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.65)
         }
+        .padding(.horizontal, 3)
         .frame(maxWidth: .infinity)
     }
 
@@ -248,8 +350,10 @@ public struct StartRunView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .frame(maxWidth: .infinity, minHeight: 38)
-            .neutralWatchSurface(isSelected: isSelected, cornerRadius: 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(isSelected ? WatchColor.pace.opacity(0.20) : Color.white.opacity(0.07))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -262,7 +366,7 @@ public struct StartRunView: View {
                 .padding(.leading, 2)
 
             VStack(spacing: 5) {
-                if baseConfig.isPhoneSessionSynced && baseConfig.defaultRunIntentSelection == nil {
+                if !baseConfig.isTodayCompleted && baseConfig.isPhoneSessionSynced && baseConfig.defaultRunIntentSelection == nil {
                     intentOptionRow(
                         title: baseConfig.sessionTitle,
                         subtitle: "Scheduled for today",
@@ -301,8 +405,15 @@ public struct StartRunView: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(.subheadline, design: .rounded)).fontWeight(.semibold).foregroundStyle(.white)
-                    Text(subtitle).font(.system(size: 10, design: .rounded)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text(subtitle)
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if isSelected {
@@ -310,9 +421,10 @@ public struct StartRunView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 46)
             .neutralWatchSurface(isSelected: isSelected)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -323,11 +435,7 @@ public struct StartRunView: View {
 private extension View {
     func neutralWatchSurface(isSelected: Bool, cornerRadius: CGFloat = 12) -> some View {
         self
-            .background(Color.white.opacity(isSelected ? 0.14 : 0.06))
+            .background(isSelected ? WatchColor.cadence.opacity(0.16) : Color.white.opacity(0.07))
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.white.opacity(isSelected ? 0.35 : 0.08), lineWidth: 0.75)
-            )
     }
 }

@@ -99,4 +99,18 @@ struct PhysiologicalDiagnosisCoreTests {
         #expect(reportFatigued.grade != "A")
         #expect(reportFatigued.focus != nil)
     }
+
+    @Test("Sensor-less indoor run with improved cadence omits GCT critiques")
+    func testCadencePromptSummaryWithoutGCTSensor() {
+        let prompt = PhysiologicalDiagnosisCore.cadencePromptSummary(
+            workingCadence: 151.7,
+            baselineCadence: 148.5,
+            cadenceFloor: 154,
+            isRecoveryRun: false,
+            hasGroundContactSensor: false
+        )
+        #expect(!prompt.lowercased().contains("prolonged ground contact"))
+        #expect(!prompt.lowercased().contains("longer ground contact"))
+        #expect(prompt.contains("+3 SPM"))
+    }
 }

@@ -173,6 +173,9 @@ public enum PacingEvent: Sendable, Equatable {
     case cadenceDrift(currentCadenceSPM: Int, targetCadenceSPM: Int, deltaSPM: Int)
     case splitMilestone(splitIndex: Int, splitPaceSecondsPerKm: Int)
     case adaptiveBlockChanged(AdaptiveBlockState)
+    case stepTransition(title: String, targetCadenceSPM: Int?)
+    case segmentTransition(fromTitle: String, toTitle: String, toDurationMinutes: Int, hrCeilingBPM: Int?)
+    case sessionPlanComplete(title: String)
 }
 
 /// Real-time deviation category of current pace against target.
@@ -206,6 +209,15 @@ public struct AdaptivePacingCore: Sendable {
     internal var blockRuntime: AdaptiveBlockRuntimeContext
     public internal(set) var calibratedIndoorBaselineSpeedMPS: Double?
 
+    // Prescribed Multi-Segment Session Plan State
+    public internal(set) var activeSessionPlan: SessionPlan?
+    public internal(set) var sessionPlanCursor: SessionPlanCursor?
+    public internal(set) var targetHRZoneCeilingBPM: Int?
+    public var isPlanComplete: Bool { sessionPlanCursor?.isComplete ?? false }
+    internal var activeBannerText: String?
+    internal var bannerTTLRemainingTicks: Int = 0
+    internal var prePlanCalibratedTargetPaceSecondsPerKm: Int?
+
     // State machine dynamics
     internal var state: PacingState
     public var currentState: PacingState { state }
@@ -229,6 +241,7 @@ public struct AdaptivePacingCore: Sendable {
     internal var paceDriftContinuousSeconds: Double = 0.0
     internal var paceDriftCooldownRemainingSeconds: Int = 0
     internal var cadenceDriftContinuousSeconds: Double = 0.0
+    internal var cadenceNilGapSeconds: Double = 0.0
     internal var cadenceDriftCooldownRemainingSeconds: Int = 0
 
     // Lifecycle & Surge Lock-in
@@ -255,6 +268,14 @@ public struct AdaptivePacingCore: Sendable {
     public internal(set) var hrSampleCount: Int = 0
     public internal(set) var totalCadenceSum: Double = 0.0
     public internal(set) var cadenceSampleCount: Int = 0
+    public internal(set) var runningCadenceSum: Double = 0.0
+    public internal(set) var runningCadenceSampleCount: Int = 0
+    public internal(set) var mainRunCadenceSum: Double = 0.0
+    public internal(set) var mainRunCadenceCount: Int = 0
+    public internal(set) var preCadenceDropSum: Double = 0.0
+    public internal(set) var preCadenceDropCount: Int = 0
+    public internal(set) var postCadenceDropSum: Double = 0.0
+    public internal(set) var postCadenceDropCount: Int = 0
 
     public init(
         profile: AthleteCalibrationProfile,
@@ -266,10 +287,25 @@ public struct AdaptivePacingCore: Sendable {
         self.intent = intent
         self.location = location
         var resolvedConfig = configuration
-        if let targetCadence = intent.targetCadenceSPM, targetCadence > 0, resolvedConfig.cadenceFloorSPM == 150 {
-            resolvedConfig.cadenceFloorSPM = targetCadence
+        if resolvedConfig.cadenceFloorSPM == 150 {
+            if let calibratedFloor = intent.readinessHint?.calibratedCadenceFloorSPM, calibratedFloor > 0 {
+                resolvedConfig.cadenceFloorSPM = min(185, max(140, calibratedFloor))
+            }
+            if intent.sessionPlan == nil,
+               let targetCadence = intent.targetCadenceSPM,
+               targetCadence > 0,
+               resolvedConfig.cadenceFloorSPM == 150 {
+                resolvedConfig.cadenceFloorSPM = targetCadence
+            }
         }
         self.configuration = resolvedConfig
+
+        self.activeSessionPlan = nil
+        self.sessionPlanCursor = nil
+        self.targetHRZoneCeilingBPM = nil
+        self.activeBannerText = nil
+        self.bannerTTLRemainingTicks = 0
+        self.prePlanCalibratedTargetPaceSecondsPerKm = nil
 
         self.kalmanHR = .standardHeartRate
         self.kalmanSpeed = (location == .indoor) ? .indoorSpeed : .standardSpeed
@@ -299,6 +335,7 @@ public struct AdaptivePacingCore: Sendable {
         self.paceDriftContinuousSeconds = 0.0
         self.paceDriftCooldownRemainingSeconds = 0
         self.cadenceDriftContinuousSeconds = 0.0
+        self.cadenceNilGapSeconds = 0.0
         self.cadenceDriftCooldownRemainingSeconds = 0
 
         self.hasEmittedCalibrationStart = false
@@ -322,10 +359,29 @@ public struct AdaptivePacingCore: Sendable {
         self.hrSampleCount = 0
         self.totalCadenceSum = 0.0
         self.cadenceSampleCount = 0
+        self.runningCadenceSum = 0.0
+        self.runningCadenceSampleCount = 0
+        self.mainRunCadenceSum = 0.0
+        self.mainRunCadenceCount = 0
+        self.preCadenceDropSum = 0.0
+        self.preCadenceDropCount = 0
+        self.postCadenceDropSum = 0.0
+        self.postCadenceDropCount = 0
+
+        if let plan = intent.sessionPlan, !plan.segments.isEmpty {
+            initializeSessionPlan(plan)
+        }
     }
 
     /// Resets runtime state for a new session or calibration restart.
     public mutating func reset() {
+        self.activeSessionPlan = nil
+        self.sessionPlanCursor = nil
+        self.targetHRZoneCeilingBPM = nil
+        self.activeBannerText = nil
+        self.bannerTTLRemainingTicks = 0
+        self.prePlanCalibratedTargetPaceSecondsPerKm = nil
+
         self.kalmanHR = .standardHeartRate
         self.kalmanSpeed = (location == .indoor) ? .indoorSpeed : .standardSpeed
         self.ringBuffer = TelemetryRingBuffer(capacity: TelemetryRingBuffer.defaultCapacity)
@@ -354,6 +410,7 @@ public struct AdaptivePacingCore: Sendable {
         self.paceDriftContinuousSeconds = 0.0
         self.paceDriftCooldownRemainingSeconds = 0
         self.cadenceDriftContinuousSeconds = 0.0
+        self.cadenceNilGapSeconds = 0.0
         self.cadenceDriftCooldownRemainingSeconds = 0
 
         self.hasEmittedCalibrationStart = false
@@ -377,6 +434,18 @@ public struct AdaptivePacingCore: Sendable {
         self.hrSampleCount = 0
         self.totalCadenceSum = 0.0
         self.cadenceSampleCount = 0
+        self.runningCadenceSum = 0.0
+        self.runningCadenceSampleCount = 0
+        self.mainRunCadenceSum = 0.0
+        self.mainRunCadenceCount = 0
+        self.preCadenceDropSum = 0.0
+        self.preCadenceDropCount = 0
+        self.postCadenceDropSum = 0.0
+        self.postCadenceDropCount = 0
+
+        if let plan = intent.sessionPlan, !plan.segments.isEmpty {
+            initializeSessionPlan(plan)
+        }
     }
 
     /// Ingests a 1 Hz telemetry tick and advances the closed-loop state machine.
@@ -387,6 +456,23 @@ public struct AdaptivePacingCore: Sendable {
         if let dist = totalDistanceMeters ?? tick.totalDistanceMeters {
             latestTotalDistanceMeters = dist
         }
+
+        if tick.isPaused {
+            let shortMeans = phaseScopedSpeedAndCadenceMeans()
+            let resolvedCadenceSPM = Self.resolveCadenceSPM(
+                shortCadenceMean: shortMeans.cadenceMean,
+                latestTickCadenceSPM: ringBuffer.latestTick?.cadenceSPM
+            )
+            let display = buildDisplayState(
+                speedEstimate: kalmanSpeed.currentEstimate,
+                hrEstimate: kalmanHR.currentEstimate,
+                shortSpeedMean: shortMeans.speedMean,
+                resolvedCadenceSPM: resolvedCadenceSPM
+            )
+            return (events: [], display: display)
+        }
+
+        tickBannerTTL()
 
         // 1. Condition sensor inputs via Kalman filters (indoor clamps +/- 25% speed outliers)
         let hrResult = kalmanHR.step(tick.heartRateBPM)
@@ -436,21 +522,34 @@ public struct AdaptivePacingCore: Sendable {
             }
         }
 
-        // 3. Track continuous HR ceiling violations
-        let ceilingBPM = configuration.hrCeilingFraction * profile.maxHR
-        if let hr = hrResult.estimate, hr > ceilingBPM {
-            hrCeilingExceededContinuousSeconds += 1.0
-        } else {
+        // 3. Advance prescribed session plan cursor (only when non-paused)
+        let isMainRunSample = isMainRunOrPostMainRunSession
+        let didTransitionPhaseThisTick = tickSessionPlanCursor(emittedEvents: &emittedEvents)
+
+        // 4. Track continuous HR ceiling violations (respecting 90s per-segment grace)
+        if isHRCeilingGatedBySegmentGrace {
             hrCeilingExceededContinuousSeconds = 0.0
+        } else {
+            let ceilingBPM: Double = {
+                if sessionPlanCursor != nil, let segmentCeiling = targetHRZoneCeilingBPM {
+                    return Double(segmentCeiling)
+                }
+                return configuration.hrCeilingFraction * profile.maxHR
+            }()
+            if let hr = hrResult.estimate, hr > ceilingBPM {
+                hrCeilingExceededContinuousSeconds += 1.0
+            } else {
+                hrCeilingExceededContinuousSeconds = 0.0
+            }
         }
 
-        let shortWindowMeans = ringBuffer.shortWindowSpeedAndCadenceMeans()
+        let shortWindowMeans = phaseScopedSpeedAndCadenceMeans()
         let resolvedCadenceSPM = Self.resolveCadenceSPM(
             shortCadenceMean: shortWindowMeans.cadenceMean,
             latestTickCadenceSPM: conditioned.cadenceSPM
         )
 
-        // 4. State-specific processing
+        // 5. State-specific processing
         switch state {
         case .calibrating:
             handleCalibration(tick: tick, speedEstimate: speedResult.estimate, emittedEvents: &emittedEvents)
@@ -460,11 +559,18 @@ public struct AdaptivePacingCore: Sendable {
                 hrEstimate: hrResult.estimate,
                 shortSpeedMean: shortWindowMeans.speedMean,
                 resolvedCadenceSPM: resolvedCadenceSPM,
+                skipMetronomeTick: didTransitionPhaseThisTick,
                 emittedEvents: &emittedEvents
             )
         }
 
-        // 5. Build hollow display state
+        // 5b. Accumulate actual running cadence and pre/post-drop cadence for debrief accuracy
+        recordRunningCadenceSample(tick.effectiveCadenceSPM, isMainRun: isMainRunSample)
+
+        // 6. Update transient banner TTL from emitted events
+        updateBanner(from: emittedEvents)
+
+        // 7. Build hollow display state
         let display = buildDisplayState(
             speedEstimate: speedResult.estimate,
             hrEstimate: hrResult.estimate,
@@ -553,6 +659,7 @@ public struct AdaptivePacingCore: Sendable {
                 hasEstablishedSolidCadence = false
                 healthyCadenceContinuousSeconds = 0.0
                 cadenceDriftContinuousSeconds = 0.0
+                cadenceNilGapSeconds = 0.0
                 solidCadenceUntilDistanceMeters = nil
                 lastEvaluationElapsedSeconds = tick.elapsedSeconds
 
@@ -572,8 +679,45 @@ public struct AdaptivePacingCore: Sendable {
                 let progress = min(1.0, max(0.0, tick.elapsedSeconds / calibrationTargetSeconds))
                 state = .calibrating(progress: progress)
             } else {
-                // Persistent sensor failure at 900 s -> monitor-only tracking
-                let target = intent.targetPaceSecondsPerKm ?? 300
+                // Persistent sensor failure at max calibration -> monitor-only tracking using relaxed observed fallback
+                let fallbackSpeedStats = speedStats ?? ringBuffer.stats(
+                    for: .filteredSpeed,
+                    in: baselineInterval,
+                    minCoverage: 0.15
+                )
+                let sessionMeanSpeedMPS: Double? = (paceSampleCount > 0 && totalPaceSumSecondsPerKm > 0)
+                    ? (1000.0 / (totalPaceSumSecondsPerKm / Double(paceSampleCount)))
+                    : nil
+                let fallbackSpeedMPS = fallbackSpeedStats?.mean ?? sessionMeanSpeedMPS
+                let observedFallbackPace: Int? = {
+                    guard let mps = fallbackSpeedMPS, mps > 0.5 else { return nil }
+                    return Int((1000.0 / mps).rounded())
+                }()
+
+                let target: Int
+                if location == .indoor {
+                    calibratedIndoorBaselineSpeedMPS = fallbackSpeedMPS
+                    target = observedFallbackPace ?? intent.targetPaceSecondsPerKm ?? 300
+                } else {
+                    target = intent.targetPaceSecondsPerKm ?? observedFallbackPace ?? 300
+                }
+
+                if currentTargetCadenceSPM == nil,
+                   let cadenceStats = ringBuffer.stats(
+                       for: .cadence,
+                       in: baselineInterval,
+                       minCoverage: 0.15
+                   ),
+                   cadenceStats.mean > 0 {
+                    let effectiveFloor = max(
+                        configuration.cadenceFloorSPM,
+                        intent.readinessHint?.calibratedCadenceFloorSPM ?? configuration.cadenceFloorSPM
+                    )
+                    let seededCadence = max(effectiveFloor, Int(cadenceStats.mean.rounded()))
+                    currentTargetCadenceSPM = seededCadence
+                    cadenceBaselineSPM = seededCadence
+                }
+
                 originalTargetPaceSecondsPerKm = target
                 currentTargetPaceSecondsPerKm = target
                 adjustmentsEnabled = false
@@ -597,6 +741,7 @@ public struct AdaptivePacingCore: Sendable {
         hrEstimate: Double?,
         shortSpeedMean: Double?,
         resolvedCadenceSPM: Int?,
+        skipMetronomeTick: Bool,
         emittedEvents: inout [PacingEvent]
     ) {
         // Back-on-target check evaluated on every tick
@@ -640,7 +785,9 @@ public struct AdaptivePacingCore: Sendable {
             currentCadenceSPM: resolvedCadenceSPM,
             emittedEvents: &emittedEvents
         )
-        tickMetronomeRamp(hrEstimate: hrEstimate, currentCadenceSPM: resolvedCadenceSPM)
+        if !skipMetronomeTick {
+            tickMetronomeRamp(hrEstimate: hrEstimate, currentCadenceSPM: resolvedCadenceSPM)
+        }
     }
 
     // MARK: - Deviation & Formatting Helpers

@@ -551,4 +551,215 @@ struct WatchCompanionStateTests {
         #expect(completedSnapshot.isStale(at: 15_401.0) == true)
         #expect(completedSnapshot.isStale(at: 16_000.0) == true)
     }
+
+    // MARK: - 6. Prescribed Segment Forwarding & Codable Compatibility
+
+    @Test("WatchLiveRunSnapshot forwards segment fields from PacingDisplayState and clears on completion")
+    func testSegmentFieldForwardingAndCompletionClearing() throws {
+        let displayWithSegment = PacingDisplayState(
+            state: .tracking,
+            targetPaceSecondsPerKm: 315,
+            filteredPaceSecondsPerKm: 312,
+            filteredHeartRateBPM: 148,
+            deviation: .onTarget,
+            refractorySecondsRemaining: 0,
+            lastReason: nil,
+            adjustmentsEnabled: true,
+            targetPaceFormatted: "5:15 /km",
+            filteredPaceFormatted: "5:12 /km",
+            filteredHeartRateFormatted: "148 BPM",
+            deviationTitle: "On Target",
+            calibrationProgress: nil,
+            calibrationProgressFormatted: "--",
+            refractoryProgress: 0.0,
+            filteredCadenceSPM: 172,
+            filteredCadenceFormatted: "172 SPM",
+            targetCadenceSPM: 170,
+            targetCadenceFormatted: "170 SPM",
+            isCalibrating: false,
+            elapsedTimeFormatted: "02:15",
+            segmentTitle: "Cadence Pyramids",
+            segmentRemainingFormatted: "4:45",
+            segmentRemainingSeconds: 285,
+            segmentIndexLabel: "1/2"
+        )
+
+        let activeSnapshot = displayWithSegment.makeLiveSnapshot(
+            location: .outdoor,
+            runIntent: .adaptiveBase,
+            updatedAtEpochSeconds: 1731420000.0
+        )
+        #expect(activeSnapshot.segmentTitle == "Cadence Pyramids")
+        #expect(activeSnapshot.segmentIndexLabel == "1/2")
+        #expect(activeSnapshot.segmentRemainingSeconds == 285)
+        #expect(activeSnapshot.segmentRemainingFormatted == "4:45")
+        #expect(
+            WatchLiveRunSnapshot.formatSegmentStepLabel(
+                indexLabel: activeSnapshot.segmentIndexLabel,
+                title: activeSnapshot.segmentTitle
+            ) == "1/2 · Cadence Pyramids"
+        )
+
+        let data = try JSONEncoder().encode(activeSnapshot)
+        let decoded = try JSONDecoder().decode(WatchLiveRunSnapshot.self, from: data)
+        #expect(decoded == activeSnapshot)
+
+        let completedSnapshot = displayWithSegment.makeLiveSnapshot(
+            location: .outdoor,
+            runIntent: .adaptiveBase,
+            isCompleted: true,
+            updatedAtEpochSeconds: 1731420500.0
+        )
+        #expect(completedSnapshot.segmentTitle == nil)
+        #expect(completedSnapshot.segmentIndexLabel == nil)
+        #expect(completedSnapshot.segmentRemainingSeconds == nil)
+        #expect(completedSnapshot.segmentRemainingFormatted == nil)
+    }
+
+    @Test("WatchLiveRunSnapshot decodes legacy JSON missing segment fields as nil")
+    func testLegacySnapshotWithoutSegmentFieldsDecodesNil() throws {
+        let legacyJSON = """
+        {
+            "schemaVersion": 1,
+            "phase": "running",
+            "location": "indoor",
+            "runIntent": "recovery",
+            "stateTitle": "Adaptive Pacing",
+            "biometricStatusLabel": "Biometrics Nominal",
+            "biometricStatusToken": "vibrantGreen",
+            "filteredPaceFormatted": "5:45 /km",
+            "targetPaceFormatted": "5:45 /km",
+            "filteredHeartRateFormatted": "138 BPM",
+            "filteredCadenceFormatted": "166 SPM",
+            "elapsedTimeFormatted": "10:00",
+            "deviationTitle": "On Target",
+            "paceGaugeNormalizedPosition": 0.5,
+            "targetBandLowerNormalized": 0.42,
+            "targetBandUpperNormalized": 0.58,
+            "updatedAtEpochSeconds": 1731420000.0
+        }
+        """
+
+        let data = try #require(legacyJSON.data(using: .utf8))
+        let decoded = try JSONDecoder().decode(WatchLiveRunSnapshot.self, from: data)
+        #expect(decoded.segmentTitle == nil)
+        #expect(decoded.segmentIndexLabel == nil)
+        #expect(decoded.segmentRemainingSeconds == nil)
+        #expect(decoded.segmentRemainingFormatted == nil)
+    }
+
+    @Test("WatchPacingContext preserves isTodayCompleted and completedSummaryLabel and decodes legacy v2 JSON")
+    func testWatchPacingContextCompletedStateAndLegacyDecode() throws {
+        let completed = WatchPacingContext(
+            profile: sampleProfile,
+            intent: sampleIntent,
+            isIndoorPreferred: false,
+            useMetricSystem: true,
+            watchVoiceCuesEnabled: true,
+            isTodayCompleted: true,
+            completedSummaryLabel: "6.20 km • 32:15"
+        )
+        #expect(WatchPacingContext.currentSchemaVersion == 2)
+
+        let encoded = try JSONEncoder().encode(completed)
+        let decoded = try JSONDecoder().decode(WatchPacingContext.self, from: encoded)
+        #expect(decoded == completed)
+        #expect(decoded.isTodayCompleted == true)
+        #expect(decoded.completedSummaryLabel == "6.20 km • 32:15")
+
+        let legacyV2WithoutCompleted = """
+        {
+            "schemaVersion": 2,
+            "profile": {
+                "maxHR": 192.0,
+                "restingHR": 50.0,
+                "powerToHRTopQuartile": 1.48,
+                "isFallback": false
+            },
+            "intent": {
+                "targetPaceSecondsPerKm": 315,
+                "intent": "steady",
+                "subjectiveDistress": false,
+                "validForDay": "2026-11-12"
+            },
+            "isIndoorPreferred": false,
+            "useMetricSystem": true,
+            "watchVoiceCuesEnabled": true
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(WatchPacingContext.self, from: Data(legacyV2WithoutCompleted.utf8))
+        #expect(legacyDecoded.schemaVersion == 2)
+        #expect(legacyDecoded.isTodayCompleted == false)
+        #expect(legacyDecoded.completedSummaryLabel == nil)
+    }
+
+    @Test("Active segmentTitle overrides initial primer prescribedDrillTitle and .completed clears deviationTitle")
+    func testActiveSegmentHeaderPriorityAndCompletedNormalization() {
+        let recoverDisplay = makeDisplayState(state: .recover)
+        let activeMainSnapshot = WatchLiveRunSnapshot.from(
+            displayState: recoverDisplay,
+            location: .indoor,
+            runIntent: .pushPerformance,
+            prescribedDrillTitle: "Cadence Pyramids",
+            isPaused: false,
+            isCompleted: false,
+            segmentTitle: "10K Threshold Surges",
+            segmentIndexLabel: "2/2",
+            segmentRemainingSeconds: 600,
+            updatedAtEpochSeconds: 1982.0
+        )
+        #expect(activeMainSnapshot.headerTitle == "10K Threshold Surges")
+
+        let completedSnapshot = WatchLiveRunSnapshot.from(
+            displayState: PacingDisplayState(
+                state: .recover,
+                targetPaceSecondsPerKm: 375,
+                filteredPaceSecondsPerKm: 420,
+                filteredHeartRateBPM: 162,
+                deviation: .tooSlow,
+                refractorySecondsRemaining: 12,
+                lastReason: .heartRateCeiling,
+                adjustmentsEnabled: true,
+                targetPaceFormatted: "6:15 /km",
+                filteredPaceFormatted: "7:00 /km",
+                filteredHeartRateFormatted: "162 BPM",
+                deviationTitle: "Too Slow",
+                calibrationProgress: nil,
+                calibrationProgressFormatted: "--",
+                refractoryProgress: 0.5
+            ),
+            location: .indoor,
+            runIntent: .pushPerformance,
+            prescribedDrillTitle: "Cadence Pyramids",
+            isPaused: false,
+            isCompleted: true,
+            completedDebrief: sampleDebrief,
+            updatedAtEpochSeconds: 2706.0
+        )
+        #expect(completedSnapshot.headerTitle == "Run Debrief")
+        #expect(completedSnapshot.deviationTitle == "")
+        #expect(completedSnapshot.biometricStatusLabel == "Session Complete")
+        #expect(completedSnapshot.biometricStatusToken == .vibrantGreen)
+    }
+
+    @Test("Header title does not stay stuck on primer drill title during post-plan cooldown past 20 minutes")
+    func testHeaderTitleYieldsToRunIntentPastPrimerWindow() {
+        let postPlanDisplay = makeDisplayState(
+            state: .tracking,
+            elapsedTime: "27:23"
+        )
+        let snapshot = WatchLiveRunSnapshot.from(
+            displayState: postPlanDisplay,
+            location: .indoor,
+            runIntent: .recovery,
+            prescribedDrillTitle: "Cadence Pyramids",
+            isPaused: false,
+            isCompleted: false,
+            segmentTitle: nil,
+            updatedAtEpochSeconds: 1643.0
+        )
+
+        #expect(snapshot.headerTitle == "Recovery")
+        #expect(snapshot.intentAndLocationSubtitle == "Recovery • Indoor")
+    }
 }

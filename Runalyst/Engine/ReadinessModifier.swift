@@ -83,6 +83,7 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
     let percentZone4: Double
     let detectedType: String
     let tags: Set<String>
+    let isCombinedWorkout: Bool
 
     init(
         date: Date,
@@ -90,7 +91,8 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
         durationSeconds: Double,
         percentZone4: Double,
         detectedType: String,
-        tags: Set<String> = []
+        tags: Set<String> = [],
+        isCombinedWorkout: Bool = false
     ) {
         self.date = date
         self.distanceMeters = distanceMeters
@@ -98,6 +100,7 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
         self.percentZone4 = percentZone4
         self.detectedType = detectedType
         self.tags = tags
+        self.isCombinedWorkout = isCombinedWorkout
     }
 
     public static let heavyTypes: Set<String> = ["Intervals", "Pyramids", "Tempo Run", "Hill Repeats", "Fartlek"]
@@ -105,7 +108,7 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
     /// Matches the Dashboard 7-day tactical coach definition of a heavy session.
     /// Short pre-run primers (<= 20 min and Zone 4 < 25%) are neuromuscular activations, NOT heavy cardiovascular workouts.
     var isHardSession: Bool {
-        if (tags.contains("prescribedDrill") || durationSeconds <= 1200) && percentZone4 < 0.25 {
+        if ((!isCombinedWorkout && tags.contains("prescribedDrill")) || durationSeconds <= 1200) && percentZone4 < 0.25 {
             return false
         }
         return Self.heavyTypes.contains(detectedType) || percentZone4 >= 0.35
@@ -305,7 +308,8 @@ extension ReadinessRunSnapshot {
             durationSeconds: run.effectiveWorkingDurationSeconds,
             percentZone4: run.percentZone4,
             detectedType: run.detectedTypeRaw,
-            tags: Set(run.framboiseTags)
+            tags: Set(run.framboiseTags),
+            isCombinedWorkout: (run.primerSegmentEndOffsetSeconds ?? 0) > 0 && !run.isPrimerWorkout
         )
     }
 }
@@ -315,8 +319,9 @@ extension ReadinessEvaluator {
     @MainActor
     static func assess(runRecords: [RunRecord], now: Date = Date()) -> ReadinessAssessment {
         let cutoff = now.addingTimeInterval(-Double(chronicWindowDays) * 24 * 3600)
+        let hasContextAttached = runRecords.contains(where: { $0.modelContext != nil })
         let snapshots = runRecords
-            .filter { !$0.isDeleted && $0.modelContext != nil && $0.date >= cutoff }
+            .filter { !$0.isDeleted && (!hasContextAttached || $0.modelContext != nil) && $0.date >= cutoff }
             .map(ReadinessRunSnapshot.init(run:))
         return assess(runs: snapshots, now: now)
     }
@@ -494,7 +499,9 @@ extension StreakAndVolumeSummary {
     ) -> StreakAndVolumeSummary {
         let samples = runs.filter { !$0.isDeleted }.map { run in
             let hasDrillTag = run.framboiseTags.contains("prescribedDrill") || run.prescribedDrillName != nil
-            let isPrimer = (hasDrillTag || run.duration < 1200) && run.percentZone4 < 0.25
+            let isPrimer = (run.primerSegmentEndOffsetSeconds ?? 0) > 0
+                ? run.isPrimerWorkout
+                : ((hasDrillTag || run.duration < 1200) && run.percentZone4 < 0.25)
             let hr = run.workingAvgHeartRate > 0 ? run.workingAvgHeartRate : run.rawAvgHeartRate
             return StreakRunSample(
                 date: run.date,

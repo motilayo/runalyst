@@ -184,11 +184,17 @@ struct WorkoutAnalysisContext {
         self.hasRunYesterday = yesterdayRuns > 0
 
         if let base = baselineStats {
-            self.baselineStats = BaselineStats(avgPace: base.avgPace, avgCadence: base.avgCadence, avgHR: base.avgHR, avgOscillation: 0)
+            self.baselineStats = BaselineStats(
+                avgPace: base.avgPace,
+                avgCadence: base.avgCadence,
+                avgHR: base.avgHR,
+                avgOscillation: nil,
+                avgStrideLength: nil
+            )
         } else if let pace = macroProfile?.baselinePace,
                   let hr = macroProfile?.baselineHR,
                   let cad = macroProfile?.baselineCadence {
-            self.baselineStats = BaselineStats(avgPace: pace, avgCadence: cad, avgHR: hr, avgOscillation: 0)
+            self.baselineStats = BaselineStats(avgPace: pace, avgCadence: cad, avgHR: hr, avgOscillation: nil)
         } else {
             self.baselineStats = nil
         }
@@ -311,85 +317,7 @@ struct WorkoutAnalysisContext {
         self.evaluationModality = modality
 
         // Interval Work & Recovery Evaluations
-        var iEvals: [IntervalRepEvaluation] = []
-        if !work.isEmpty {
-            let meanWorkPace = work.reduce(0.0) { $0 + $1.avgPace } / Double(work.count)
-            for (idx, wSeg) in work.enumerated() {
-                var nextRec: PhaseSegment?
-                if let wIndexInAll = self.phaseSegments.firstIndex(where: { $0.id == wSeg.id }) {
-                    for cand in self.phaseSegments[(wIndexInAll + 1)...] {
-                        if cand.kind == "recovery" {
-                            nextRec = cand
-                            break
-                        } else if cand.kind == "work" {
-                            break
-                        }
-                    }
-                } else if idx < rec.count {
-                    nextRec = rec[idx]
-                }
-
-                let wPaceFormatted = PaceFormatter.formatPace(secondsPerKilometer: wSeg.avgPace)
-                let paceDeltaVsMean = Int(meanWorkPace - wSeg.avgPace)
-                let wCadence = Int(wSeg.avgCadence)
-                let wHR = Int(wSeg.avgHR)
-
-                let rPaceFormatted = nextRec.map { PaceFormatter.formatPace(secondsPerKilometer: $0.avgPace) }
-                let rCadence = nextRec.map { Int($0.avgCadence) }
-                let rHR = nextRec.map { Int($0.avgHR) }
-                let hrDrop: Int? = {
-                    guard let recHR = rHR, wHR > 0, recHR > 0 else { return nil }
-                    return wHR - recHR
-                }()
-
-                let grade: String
-                let observation: String
-                let isFastestRep = self.fastestWorkRep?.id == wSeg.id && work.count > 1
-                let isSlowestRep = self.slowestWorkRep?.id == wSeg.id && work.count > 1
-
-                if isFastestRep {
-                    grade = "A+"
-                    observation = "Fastest interval (\(wCadence) SPM)"
-                } else if isSlowestRep && paceDeltaVsMean <= -10 {
-                    grade = "B"
-                    observation = "Pace fade (-\(abs(paceDeltaVsMean))s/km)"
-                } else if abs(paceDeltaVsMean) <= 2 && wCadence >= 150 {
-                    grade = "A+"
-                    observation = "Even pacing (matched average)"
-                } else if abs(paceDeltaVsMean) <= 6 && wCadence >= 150 {
-                    grade = "A"
-                    observation = "Controlled effort (within \(abs(paceDeltaVsMean))s)"
-                } else if wCadence < 150 {
-                    grade = "B-"
-                    observation = "Cadence at \(wCadence) SPM (below floor)"
-                } else if paceDeltaVsMean > 6 {
-                    grade = "A"
-                    observation = "Pace surge (+\(paceDeltaVsMean)s/km)"
-                } else {
-                    grade = "A-"
-                    observation = "Steady rhythm (\(wCadence) SPM)"
-                }
-
-                iEvals.append(IntervalRepEvaluation(
-                    repIndex: idx + 1,
-                    workPaceSecondsPerKm: wSeg.avgPace,
-                    workPaceFormatted: wPaceFormatted,
-                    workCadence: wCadence,
-                    workHeartRate: wHR,
-                    durationSeconds: wSeg.durationSeconds,
-                    recoveryPaceSecondsPerKm: nextRec?.avgPace,
-                    recoveryPaceFormatted: rPaceFormatted,
-                    recoveryCadence: rCadence,
-                    recoveryHeartRate: rHR,
-                    recoveryHeartRateDrop: hrDrop,
-                    recoveryDurationSeconds: nextRec?.durationSeconds,
-                    paceDeltaVsAverageWorkSec: paceDeltaVsMean,
-                    letterGrade: grade,
-                    observation: observation
-                ))
-            }
-        }
-        self.intervalEvaluations = iEvals
+        self.intervalEvaluations = Self.computeIntervalEvaluations(from: self.phaseSegments)
 
         // Split Extremes & Half Paces
         let fastest = resolvedSplits.min(by: { $0.paceSecondsPerKm < $1.paceSecondsPerKm })
@@ -422,26 +350,9 @@ struct WorkoutAnalysisContext {
         }
 
         // Cardiac Drift Detection
-        if resolvedSplits.count >= 4 {
-            let lateSplits = resolvedSplits.suffix(resolvedSplits.count / 2)
-            let earlySplits = resolvedSplits.prefix(resolvedSplits.count / 2)
-            let earlyHR = earlySplits.reduce(0.0) { $0 + $1.avgHeartRate } / Double(earlySplits.count)
-            let lateHR = lateSplits.reduce(0.0) { $0 + $1.avgHeartRate } / Double(lateSplits.count)
-            let hrRise = Int((lateHR - earlyHR).rounded())
-            let paceDiff = (lateSplits.reduce(0.0) { $0 + $1.paceSecondsPerKm } / Double(lateSplits.count)) -
-                           (earlySplits.reduce(0.0) { $0 + $1.paceSecondsPerKm } / Double(earlySplits.count))
-            // Drift if HR climbed >= 5 BPM while pace was flat or slower (paceDiff >= -2)
-            if hrRise >= 5 && paceDiff >= -2.0 {
-                self.hasCardiacDrift = true
-                self.cardiacDriftMagnitudeBPM = hrRise
-            } else {
-                self.hasCardiacDrift = false
-                self.cardiacDriftMagnitudeBPM = 0
-            }
-        } else {
-            self.hasCardiacDrift = false
-            self.cardiacDriftMagnitudeBPM = 0
-        }
+        let splitDrift = Self.detectSplitCardiacDrift(splits: resolvedSplits)
+        self.hasCardiacDrift = splitDrift.hasDrift
+        self.cardiacDriftMagnitudeBPM = splitDrift.magnitudeBPM
 
         // Stride Archetype Evaluation (Outdoor 3D vs Indoor 2D Fallback)
         let scale = self.runnerProfile.heightScaleFactor
@@ -654,5 +565,119 @@ struct WorkoutAnalysisContext {
             totalHistoricalRunsCount: totalHistoricalRunsCount
         )
         self.lockedPrescription = TrainingZoneEngine.computePrescription(tzInput, runs: [runRecord])
+    }
+
+    static func computeIntervalEvaluations(from phaseSegments: [PhaseSegment]) -> [IntervalRepEvaluation] {
+        let work = phaseSegments.filter { $0.kind == "work" && $0.avgPace > 0 }
+        let rec = phaseSegments.filter { $0.kind == "recovery" }
+        guard !work.isEmpty else { return [] }
+
+        let fastestWorkRep = work.min(by: { $0.avgPace < $1.avgPace })
+        let slowestWorkRep = work.max(by: { $0.avgPace < $1.avgPace })
+        let meanWorkPace = work.reduce(0.0) { $0 + $1.avgPace } / Double(work.count)
+
+        var iEvals: [IntervalRepEvaluation] = []
+        for (idx, wSeg) in work.enumerated() {
+            var nextRec: PhaseSegment?
+            if let wIndexInAll = phaseSegments.firstIndex(where: { $0.id == wSeg.id }) {
+                for cand in phaseSegments[(wIndexInAll + 1)...] {
+                    if cand.kind == "recovery" {
+                        nextRec = cand
+                        break
+                    } else if cand.kind == "work" {
+                        break
+                    }
+                }
+            } else if idx < rec.count {
+                nextRec = rec[idx]
+            }
+
+            let wPaceFormatted = PaceFormatter.formatPace(secondsPerKilometer: wSeg.avgPace)
+            let paceDeltaVsMean = Int(meanWorkPace - wSeg.avgPace)
+            let wCadence = Int(wSeg.avgCadence)
+            let wHR = Int(wSeg.avgHR)
+
+            let rPaceFormatted = nextRec.map { PaceFormatter.formatPace(secondsPerKilometer: $0.avgPace) }
+            let rCadence = nextRec.map { Int($0.avgCadence) }
+            let rHR = nextRec.map { Int($0.avgHR) }
+            let hrDrop: Int? = {
+                guard let recHR = rHR, wHR > 0, recHR > 0 else { return nil }
+                return wHR - recHR
+            }()
+
+            let grade: String
+            let observation: String
+            let isFastestRep = fastestWorkRep?.id == wSeg.id && work.count > 1
+            let isSlowestRep = slowestWorkRep?.id == wSeg.id && work.count > 1
+
+            if isFastestRep {
+                grade = "A+"
+                observation = "Fastest interval (\(wCadence) SPM)"
+            } else if isSlowestRep && paceDeltaVsMean <= -10 {
+                grade = "B"
+                observation = "Pace fade (-\(abs(paceDeltaVsMean))s/km)"
+            } else if abs(paceDeltaVsMean) <= 2 && wCadence >= 150 {
+                grade = "A+"
+                observation = "Even pacing (matched average)"
+            } else if abs(paceDeltaVsMean) <= 6 && wCadence >= 150 {
+                grade = "A"
+                observation = "Controlled effort (within \(abs(paceDeltaVsMean))s)"
+            } else if wCadence < 150 {
+                grade = "B-"
+                observation = "Cadence at \(wCadence) SPM (below floor)"
+            } else if paceDeltaVsMean > 6 {
+                grade = "A"
+                observation = "Pace surge (+\(paceDeltaVsMean)s/km)"
+            } else {
+                grade = "A-"
+                observation = "Steady rhythm (\(wCadence) SPM)"
+            }
+
+            iEvals.append(IntervalRepEvaluation(
+                repIndex: idx + 1,
+                workPaceSecondsPerKm: wSeg.avgPace,
+                workPaceFormatted: wPaceFormatted,
+                workCadence: wCadence,
+                workHeartRate: wHR,
+                durationSeconds: wSeg.durationSeconds,
+                recoveryPaceSecondsPerKm: nextRec?.avgPace,
+                recoveryPaceFormatted: rPaceFormatted,
+                recoveryCadence: rCadence,
+                recoveryHeartRate: rHR,
+                recoveryHeartRateDrop: hrDrop,
+                recoveryDurationSeconds: nextRec?.durationSeconds,
+                paceDeltaVsAverageWorkSec: paceDeltaVsMean,
+                letterGrade: grade,
+                observation: observation
+            ))
+        }
+        return iEvals
+    }
+
+    static func detectSplitCardiacDrift(splits: [RunSplit]) -> (hasDrift: Bool, magnitudeBPM: Int) {
+        guard splits.count >= 4 else { return (false, 0) }
+        let lateSplits = splits.suffix(splits.count / 2)
+        let earlySplits = splits.prefix(splits.count / 2)
+        let earlyHR = earlySplits.reduce(0.0) { $0 + $1.avgHeartRate } / Double(earlySplits.count)
+        let lateHR = lateSplits.reduce(0.0) { $0 + $1.avgHeartRate } / Double(lateSplits.count)
+        let hrRise = Int((lateHR - earlyHR).rounded())
+        let paceDiff = (lateSplits.reduce(0.0) { $0 + $1.paceSecondsPerKm } / Double(lateSplits.count)) -
+                       (earlySplits.reduce(0.0) { $0 + $1.paceSecondsPerKm } / Double(earlySplits.count))
+        if hrRise >= 5 && paceDiff >= -2.0 {
+            return (true, hrRise)
+        }
+        return (false, 0)
+    }
+
+    static func hasSplitCardiacDrift(for runRecord: RunRecord) -> Bool {
+        let sig = runRecord.signature
+        var resolvedSplits = sig?.splits ?? []
+        if resolvedSplits.isEmpty {
+            let consolidated = FramboiseEngine.consolidatePhaseSegments(sig?.phaseSegments ?? [])
+            if !consolidated.isEmpty {
+                resolvedSplits = RunSplit.synthesize(from: consolidated)
+            }
+        }
+        return detectSplitCardiacDrift(splits: resolvedSplits).hasDrift
     }
 }

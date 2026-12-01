@@ -87,13 +87,6 @@ struct AppStoreTourView: View {
     private var drillReadoutView: some View {
         let template = DrillTemplate.template(for: .cadencePyramids)
         let targetCadence: String? = baseCadence.map { template.calculateTargetCadence($0) }
-        let drill = PreRunDrill(
-            id: .cadencePyramids,
-            previousCadence: baseCadence,
-            targetCadence: targetCadence,
-            duration: .tenMinutes,
-            hapticMode: .on
-        )
         let readout = DrillReadout.readout(
             for: .cadencePyramids,
             customTitle: template.title,
@@ -101,7 +94,6 @@ struct AppStoreTourView: View {
             previousCadence: baseCadence,
             customDuration: .tenMinutes
         )
-        let plan = drill.buildWorkoutPlan()
         let dto = DrillPrescriptionDTO(
             title: template.title,
             preRunDrillId: PreRunDrillId.cadencePyramids.rawValue,
@@ -114,7 +106,6 @@ struct AppStoreTourView: View {
 
         DrillInterstitialReadoutView(
             readout: readout,
-            workoutPlan: plan,
             prescriptionDTO: dto,
             onCommitToWatch: nil
         )

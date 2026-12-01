@@ -4,7 +4,7 @@ import RunalystCore
 
 // MARK: - Motion Stream Service
 
-/// Power-conscious sensor streaming service coordinating pedometer, altimeter, and IMU data.
+/// Power-conscious sensor streaming service coordinating pedometer and altimeter data.
 ///
 /// Strictly obeys the Hollow Foundry doctrine: passes raw measurements directly to `TelemetryEngine`
 /// and RunalystCore without inline threshold comparisons or filtering.
@@ -12,7 +12,6 @@ public final class MotionStreamService: @unchecked Sendable {
     public static let shared = MotionStreamService()
 
     private let pedometer = CMPedometer()
-    private let motionManager = CMMotionManager()
     private let altimeter = CMAltimeter()
 
     private var pausedAccumulatedSeconds: TimeInterval = 0
@@ -49,9 +48,7 @@ public final class MotionStreamService: @unchecked Sendable {
 
         startPedometer(from: startTime, startTime: startTime, telemetryEngine: telemetryEngine)
 
-        if location == .indoor {
-            startDeviceMotion(startTime: startTime, telemetryEngine: telemetryEngine)
-        } else if location == .outdoor {
+        if location == .outdoor {
             startAltimeter(startTime: startTime, telemetryEngine: telemetryEngine)
         }
     }
@@ -59,9 +56,6 @@ public final class MotionStreamService: @unchecked Sendable {
     /// Stops all sensor streams.
     public func stopStreaming() {
         pedometer.stopUpdates()
-        if motionManager.isDeviceMotionActive {
-            motionManager.stopDeviceMotionUpdates()
-        }
         altimeter.stopRelativeAltitudeUpdates()
 
         pausedAccumulatedSeconds = 0
@@ -77,9 +71,6 @@ public final class MotionStreamService: @unchecked Sendable {
             pauseStartDate = Date()
         }
         pedometer.stopUpdates()
-        if motionManager.isDeviceMotionActive {
-            motionManager.stopDeviceMotionUpdates()
-        }
         altimeter.stopRelativeAltitudeUpdates()
         lastAltitudeMeters = nil
         lastAltitudeDistanceMeters = nil
@@ -99,9 +90,7 @@ public final class MotionStreamService: @unchecked Sendable {
 
         startPedometer(from: Date(), startTime: startTime, telemetryEngine: telemetryEngine)
 
-        if location == .indoor {
-            startDeviceMotion(startTime: startTime, telemetryEngine: telemetryEngine)
-        } else if location == .outdoor {
+        if location == .outdoor {
             startAltimeter(startTime: startTime, telemetryEngine: telemetryEngine)
         }
     }
@@ -116,7 +105,10 @@ public final class MotionStreamService: @unchecked Sendable {
         guard CMPedometer.isStepCountingAvailable() else { return }
         pedometer.startUpdates(from: fromDate) { [weak self] data, _ in
             guard let self, let data else { return }
-            let elapsed = self.activeElapsed(since: startTime, at: data.endDate)
+            let elapsed = max(
+                self.activeElapsed(since: startTime, at: data.endDate),
+                self.activeElapsed(since: startTime)
+            )
 
             if let currentCadence = data.currentCadence?.doubleValue {
                 // CMPedometer reports steps per second; convert to SPM (steps per minute)
@@ -136,26 +128,6 @@ public final class MotionStreamService: @unchecked Sendable {
 
             if let distance = data.distance?.doubleValue {
                 self.currentCumulativeDistanceMeters = distance
-            }
-        }
-    }
-
-    private func startDeviceMotion(
-        startTime: Date,
-        telemetryEngine: TelemetryEngine
-    ) {
-        guard motionManager.isDeviceMotionAvailable else { return }
-        motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
-        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let self, let motion else { return }
-            let accelMagnitude = sqrt(
-                motion.userAcceleration.x * motion.userAcceleration.x +
-                motion.userAcceleration.y * motion.userAcceleration.y +
-                motion.userAcceleration.z * motion.userAcceleration.z
-            )
-            let elapsed = self.activeElapsed(since: startTime)
-            Task {
-                await telemetryEngine.updateIMUCadence(accelMagnitude * 60.0, at: elapsed)
             }
         }
     }

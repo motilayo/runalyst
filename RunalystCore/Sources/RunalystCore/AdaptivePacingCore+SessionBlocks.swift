@@ -161,6 +161,10 @@ extension AdaptivePacingCore {
         hrEstimate: Double?,
         emittedEvents: inout [PacingEvent]
     ) {
+        guard sessionPlanCursor == nil else {
+            return
+        }
+
         if intent.prescribedDrillTitle != nil {
             if let goal = currentTargetCadenceSPM ?? intent.targetCadenceSPM {
                 let current = observedCadenceSPM ?? goal
@@ -206,10 +210,42 @@ extension AdaptivePacingCore {
     ) {
         blockBackoffTracker.tick()
 
+        // Precedence: downward safety blocks (effortEase, cooldownFloor) are allowed only during .mainRun (or unprescribed runs).
+        let canRunDownwardSafetyBlocks = (sessionPlanCursor == nil) || isMainRunOrPostMainRunSession
+        guard canRunDownwardSafetyBlocks else {
+            blockRuntime.recoveryCeilingExceededSeconds = 0.0
+            return
+        }
+
         let currentCadence = currentCadenceSPM
 
-        // 1. Protection Mandate for Recovery / Subjective Distress: never surge, guard 0.78 maxHR
-        if intent.intent == .recovery || intent.subjectiveDistress {
+        // 1. Protection Mandate for Recovery / Subjective Distress / Prescribed Segment HR Ceiling
+        if sessionPlanCursor != nil {
+            if isHRCeilingGatedBySegmentGrace {
+                blockRuntime.recoveryCeilingExceededSeconds = 0.0
+            } else {
+                let guardCeiling: Double? = {
+                    if let segmentCeiling = targetHRZoneCeilingBPM, segmentCeiling > 0 {
+                        return Double(segmentCeiling)
+                    }
+                    if intent.intent == .recovery || intent.subjectiveDistress {
+                        return Self.recoveryEffortCeilingFraction * profile.maxHR
+                    }
+                    return nil
+                }()
+                if let recCeiling = guardCeiling, let hr = hrEstimate, hr > recCeiling {
+                    blockRuntime.recoveryCeilingExceededSeconds += 1.0
+                } else {
+                    blockRuntime.recoveryCeilingExceededSeconds = 0.0
+                }
+
+                if blockRuntime.recoveryCeilingExceededSeconds >= Self.recoveryEffortCeilingDurationSeconds,
+                   activeBlock.kind != .effortEase {
+                    let easeBlock = transitionToEffortEaseBlock(triggerEffortDownBurst: true)
+                    emittedEvents.append(.adaptiveBlockChanged(easeBlock))
+                }
+            }
+        } else if intent.intent == .recovery || intent.subjectiveDistress {
             let recCeiling = Self.recoveryEffortCeilingFraction * profile.maxHR
             if let hr = hrEstimate, hr > recCeiling {
                 blockRuntime.recoveryCeilingExceededSeconds += 1.0
@@ -273,8 +309,9 @@ extension AdaptivePacingCore {
             return
         }
 
-        // 4. Propose a new upward block if eligible and cooldown has elapsed
-        guard adjustmentsEnabled,
+        // 4. Propose a new upward block if eligible and cooldown has elapsed (never while a SessionPlan is attached)
+        guard sessionPlanCursor == nil,
+              adjustmentsEnabled,
               intent.prescribedDrillTitle == nil,
               intent.intent != .recovery,
               !intent.subjectiveDistress,
@@ -312,7 +349,8 @@ extension AdaptivePacingCore {
         currentCadenceSPM: Int?,
         hrEstimate: Double?
     ) -> AdaptiveBlockState? {
-        guard blockBackoffTracker.canProposeUpwardBlock,
+        guard sessionPlanCursor == nil,
+              blockBackoffTracker.canProposeUpwardBlock,
               let currentCadence = currentCadenceSPM,
               currentCadence > 0 else {
             return nil
@@ -366,7 +404,7 @@ extension AdaptivePacingCore {
         currentCadenceSPM: Int?,
         hrEstimate: Double?
     ) -> AdaptiveBlockState? {
-        guard blockBackoffTracker.canProposeUpwardBlock else { return nil }
+        guard sessionPlanCursor == nil, blockBackoffTracker.canProposeUpwardBlock else { return nil }
         guard intent.intent == .steady || intent.intent == .tempo || intent.intent == .progression else {
             return nil
         }
@@ -509,6 +547,9 @@ extension AdaptivePacingCore {
         )
         activeBlock = block
         effortEaseCount += 1
+        if firstDriftElapsedSeconds == nil {
+            firstDriftElapsedSeconds = ringBuffer.latestTick?.elapsedSeconds ?? 0.0
+        }
 
         if triggerEffortDownBurst {
             _ = metronomeRamp.startEffortBurst(mode: .effortDown, bypassCooldown: true)

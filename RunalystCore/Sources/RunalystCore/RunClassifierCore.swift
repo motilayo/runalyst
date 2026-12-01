@@ -2,9 +2,77 @@ import Foundation
 
 // MARK: - Run Classifier Core (Sports Science Taxonomy Ingot)
 
+/// Result of evaluating classifier probabilities against deterministic confidence and aerobic-pair gates.
+public struct ClassificationConfidenceResolution: Sendable, Equatable {
+    public let resolvedLabel: String
+    public let effectiveConfidence: Double
+    public let isReviewRequired: Bool
+
+    public init(resolvedLabel: String, effectiveConfidence: Double, isReviewRequired: Bool) {
+        self.resolvedLabel = resolvedLabel
+        self.effectiveConfidence = effectiveConfidence
+        self.isReviewRequired = isReviewRequired
+    }
+}
+
 /// Pure, stateless sports science classification engine.
 /// Translates multi-signal biomechanical telemetry into verified physiological workout classifications.
 public enum RunClassifierCore {
+
+    /// Minimum single-class probability required before falling back to review or adjacent aerobic-pair resolution.
+    public static let confidenceReviewThreshold: Double = 0.75
+
+    /// Resolves classifier probabilities into a final run label and review flag, permitting high-confidence
+    /// adjacent Easy Run / Steady Effort aerobic splits to pass without manual review when Zone 4 and pace variance are low.
+    public static func resolveConfidenceGate(
+        probabilities: [String: Double],
+        percentZone4: Double,
+        paceCV: Double
+    ) -> ClassificationConfidenceResolution {
+        let sorted = probabilities.sorted { lhs, rhs in
+            if lhs.value != rhs.value {
+                return lhs.value > rhs.value
+            }
+            return lhs.key < rhs.key
+        }
+
+        guard let top = sorted.first else {
+            return ClassificationConfidenceResolution(
+                resolvedLabel: "Mixed Effort (Review)",
+                effectiveConfidence: 0.0,
+                isReviewRequired: true
+            )
+        }
+
+        if top.value >= confidenceReviewThreshold {
+            return ClassificationConfidenceResolution(
+                resolvedLabel: top.key,
+                effectiveConfidence: top.value,
+                isReviewRequired: false
+            )
+        }
+
+        if let second = sorted.dropFirst().first {
+            let pair = Set([top.key, second.key])
+            let combined = top.value + second.value
+            if pair == Set(["Easy Run", "Steady Effort"]),
+               combined >= 0.90,
+               percentZone4 < 0.05,
+               paceCV < 0.08 {
+                return ClassificationConfidenceResolution(
+                    resolvedLabel: top.key,
+                    effectiveConfidence: min(1.0, combined),
+                    isReviewRequired: false
+                )
+            }
+        }
+
+        return ClassificationConfidenceResolution(
+            resolvedLabel: "Mixed Effort (Review)",
+            effectiveConfidence: top.value,
+            isReviewRequired: true
+        )
+    }
 
     /// Calculates the mean cadence of the slowest 20% pace buckets or recovery phases, representing the recovery floor.
     public static func calculateRecoveryCadenceFloor(
@@ -200,7 +268,7 @@ public enum RunClassifierCore {
                 return true
             }
             guard avgCycleContrast >= 25.0 else { return false }
-            if validatedCycles.count >= 3 {
+            if validatedCycles.count >= 3 && (!isUniformSteady || avgCycleContrast >= 45.0) {
                 return true
             }
             if validatedCycles.count == 2 && cv >= 0.12 && !isUniformSteady {
@@ -228,7 +296,12 @@ public enum RunClassifierCore {
             }
 
             let recoveryFloor = calculateRecoveryCadenceFloor(buckets: buckets, cycles: validatedCycles)
-            return (recoveryFloor <= 125.0 || regularityScore >= 0.65 || structuredIntervals) ? "Intervals" : "Fartlek"
+            if recoveryFloor <= 125.0 || regularityScore >= 0.65 || structuredIntervals {
+                return "Intervals"
+            }
+            if !(isUniformSteady && recoveryFloor >= 145.0) {
+                return "Fartlek"
+            }
         }
 
         // LAYER 4: Continuous Structural Archetypes (Volume & Fatigue)

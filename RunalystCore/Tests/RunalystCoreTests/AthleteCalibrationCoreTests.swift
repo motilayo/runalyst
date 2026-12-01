@@ -204,7 +204,8 @@ struct AthleteCalibrationCoreTests {
         )
         let context = WatchPacingContext(profile: profile, intent: intent)
 
-        #expect(context.schemaVersion == 1)
+        #expect(context.schemaVersion == WatchPacingContext.currentSchemaVersion)
+        #expect(context.schemaVersion == 2)
         #expect(context.isSupportedSchema == true)
 
         let encoder = JSONEncoder()
@@ -214,7 +215,7 @@ struct AthleteCalibrationCoreTests {
         let decoded = try decoder.decode(WatchPacingContext.self, from: data)
 
         #expect(decoded == context)
-        #expect(decoded.schemaVersion == 1)
+        #expect(decoded.schemaVersion == WatchPacingContext.currentSchemaVersion)
         #expect(decoded.profile.maxHR == 185.0)
         #expect(decoded.intent.targetPaceSecondsPerKm == 290)
         #expect(decoded.isIndoorPreferred == nil)
@@ -231,14 +232,18 @@ struct AthleteCalibrationCoreTests {
         #expect(resolved.isIndoorPreferred == true)
     }
 
-    @Test("Forward-incompatible schema detection flags versions greater than 1 as unsupported")
+    @Test("Forward-incompatible schema detection flags versions greater than currentSchemaVersion as unsupported")
     func testForwardIncompatibleSchemaDetection() {
         let profile = AthleteCalibrationProfile(maxHR: 180.0, isFallback: true)
         let intent = PacingSessionIntent(targetPaceSecondsPerKm: 300, intent: .steady, validForDay: "2026-11-09")
 
-        let futureContext = WatchPacingContext(schemaVersion: 2, profile: profile, intent: intent)
-        #expect(futureContext.schemaVersion == 2)
-        #expect(futureContext.isSupportedSchema == false, "Schema version > 1 must be flagged as unsupported")
+        let legacyContext = WatchPacingContext(schemaVersion: 1, profile: profile, intent: intent)
+        #expect(legacyContext.isSupportedSchema == true)
+
+        let futureVersion = WatchPacingContext.currentSchemaVersion + 1
+        let futureContext = WatchPacingContext(schemaVersion: futureVersion, profile: profile, intent: intent)
+        #expect(futureContext.schemaVersion == futureVersion)
+        #expect(futureContext.isSupportedSchema == false, "Schema version > currentSchemaVersion must be flagged as unsupported")
     }
 
     @Test("Validates session intent and context matching for declared day")
@@ -406,7 +411,7 @@ struct AthleteCalibrationCoreTests {
 
         // 2. Unsupported schema -> false
         let futureContext = WatchPacingContext(
-            schemaVersion: 2,
+            schemaVersion: WatchPacingContext.currentSchemaVersion + 1,
             profile: calibratedProfile,
             intent: PacingSessionIntent(targetPaceSecondsPerKm: 300, intent: .steady, validForDay: "2026-11-14")
         )
@@ -1211,6 +1216,36 @@ struct AthleteCalibrationCoreTests {
         #expect(nilIntent.prescribedDurationMinutes == nil)
     }
 
+    @Test("makeIntent forwards prescribed drill title/id and adapts target cadence midpoint")
+    func testMakeIntentDrillPrescriptionAndCadenceAdaptation() {
+        let spec = PlannedSessionSpec(
+            kind: "run",
+            title: "Aerobic Consistency Run (35m)",
+            minutesLow: 30,
+            minutesHigh: 35,
+            cadenceFloor: 160,
+            primerTitle: "Cadence Pyramids"
+        )
+
+        let intent = AthleteCalibrationCore.makeIntent(spec: spec, day: "2026-11-16")
+        #expect(intent.prescribedDrillTitle == "Cadence Pyramids")
+        #expect(intent.prescribedDrillId == "cadencePyramids")
+        // Target cadence midpoint for Cadence Pyramids with base 160 is (164 + 170) / 2 = 167
+        #expect(intent.targetCadenceSPM == 167)
+        #expect(intent.prescribedDurationMinutes == 35)
+
+        // Protection Mandate: subjective distress suppresses drill prescription
+        let distressIntent = AthleteCalibrationCore.makeIntent(
+            spec: spec,
+            subjectiveDistress: true,
+            day: "2026-11-16"
+        )
+        #expect(distressIntent.prescribedDrillTitle == nil)
+        #expect(distressIntent.prescribedDrillId == nil)
+        #expect(distressIntent.intent == .recovery)
+        #expect(distressIntent.targetCadenceSPM == 160)
+    }
+
     @Test("AthleteCalibrationProfile.zoneCeilings computes Karvonen HRR and Max HR fallback")
     func testZoneCeilingsCalculations() {
         // Karvonen HRR: maxHR = 190, restingHR = 50 -> HRR = 140
@@ -1476,5 +1511,63 @@ struct AthleteCalibrationCoreTests {
         #expect(overridden.aerobicCeilingPillText == "<\(ceilings.zone2BaseBPM) BPM")
         #expect(overridden.intent.targetPaceSecondsPerKm == nil)
         #expect(overridden.requiresTargetPacePicker == false)
+    }
+
+    @Test("resolveWatchSession and WatchCompanionPresentation reflect isTodayCompleted across synced and local states")
+    func testIsTodayCompletedResolutionAndPresentation() {
+        let profile = AthleteCalibrationProfile(maxHR: 188.0, restingHR: 50.0, isFallback: false)
+        let todayIntent = PacingSessionIntent(targetPaceSecondsPerKm: 310, intent: .steady, validForDay: "2026-11-19")
+
+        // 1. Synced today with isTodayCompleted = true
+        let completedContext = WatchPacingContext(
+            profile: profile,
+            intent: todayIntent,
+            isTodayCompleted: true,
+            completedSummaryLabel: "5.2 km • 28:10"
+        )
+        let syncedCompleted = AthleteCalibrationCore.resolveWatchSession(
+            cachedContext: completedContext,
+            currentDayString: "2026-11-19"
+        )
+        #expect(syncedCompleted.isTodayCompleted == true)
+        #expect(syncedCompleted.completedSummaryLabel == "5.2 km • 28:10")
+        #expect(syncedCompleted.showsTargetStrip == false)
+        #expect(syncedCompleted.sessionHeaderBadgeText == "SESSION COMPLETE")
+        #expect(syncedCompleted.sessionTitle == "Session Complete")
+        #expect(syncedCompleted.sessionSubtitle == "5.2 km • 28:10")
+        #expect(syncedCompleted.primaryCtaTitle == "Start Extra Run")
+
+        let pres = syncedCompleted.companionPresentation
+        #expect(pres.isTodayCompleted == true)
+        #expect(pres.showsTargetStrip == false)
+        #expect(pres.eyebrowLabel == "SESSION COMPLETE")
+        #expect(pres.headlineTitle == "Session Complete")
+        #expect(pres.subtitle == "5.2 km • 28:10")
+        #expect(pres.primaryButtonTitle == "Start Extra Run")
+
+        // applying(runIntent:) propagates isTodayCompleted & completedSummaryLabel
+        let withOverride = syncedCompleted.applying(runIntent: .pushPerformance)
+        #expect(withOverride.isTodayCompleted == true)
+        #expect(withOverride.completedSummaryLabel == "5.2 km • 28:10")
+
+        // 2. Stale context from yesterday with isTodayCompleted = true does NOT bleed into today
+        let staleCompleted = AthleteCalibrationCore.resolveWatchSession(
+            cachedContext: completedContext,
+            currentDayString: "2026-11-20"
+        )
+        #expect(staleCompleted.isTodayCompleted == false)
+        #expect(staleCompleted.completedSummaryLabel == nil)
+        #expect(staleCompleted.companionPresentation.showsTargetStrip == true)
+
+        // 3. Local completion on watch marks today complete even without phone sync
+        let localCompleted = AthleteCalibrationCore.resolveWatchSession(
+            cachedContext: nil,
+            currentDayString: "2026-11-20",
+            localCompletedDayString: "2026-11-20",
+            localCompletedSummaryLabel: nil
+        )
+        #expect(localCompleted.isTodayCompleted == true)
+        #expect(localCompleted.companionPresentation.subtitle == "Today's run is logged.")
+        #expect(localCompleted.companionPresentation.showsTargetStrip == false)
     }
 }

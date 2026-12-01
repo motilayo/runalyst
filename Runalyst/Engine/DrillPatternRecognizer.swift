@@ -1,9 +1,6 @@
 import Foundation
 import HealthKit
 import RunalystCore
-#if canImport(WorkoutKit)
-@preconcurrency import WorkoutKit
-#endif
 
 /// The recognized drill pattern signature and confidence metrics.
 struct DrillPatternMatch: Sendable, Equatable {

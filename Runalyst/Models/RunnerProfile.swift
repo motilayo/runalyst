@@ -87,6 +87,11 @@ struct RunnerProfile: Equatable, Sendable {
         SessionSynthesisCore.heightAdjustedMaxOscillation(heightCm: userHeightCm)
     }
 
+    /// Empirical 30-day baseline pace in seconds/km.
+    var baselinePace: Double {
+        fastestPaceSec > 0 ? max(240.0, fastestPaceSec * 1.20) : 360.0
+    }
+
     /// Deterministically calculates athletic experience level from SwiftData run history via RunalystCore.
     static func calculateExperienceLevel(from runRecords: [RunRecord], now: Date = Date()) -> String {
         let activeRuns = runRecords.filter { !$0.isDeleted }

@@ -5,6 +5,7 @@ import Foundation
 /// Mathematical phase category for workout interval geometry.
 public enum DrillPhaseKindCore: Sendable, Equatable {
     case warmup
+    case rampUp
     case work
     case recovery(isWalk: Bool)
     case steady
@@ -39,10 +40,12 @@ public struct DrillScheduleCore: Sendable, Equatable {
     public let recoverySeconds: Double
     public let isWalkRecovery: Bool
     public let readinessState: String
+    public let rampLeadInSeconds: Int
+    public let isIndoor: Bool
     public let phases: [DrillPhaseSpec]
 
     public var expectedTotalDuration: Double {
-        warmupSeconds + Double(iterations) * (workSeconds + recoverySeconds) + cooldownSeconds
+        warmupSeconds + Double(iterations) * (Double(rampLeadInSeconds) + workSeconds + recoverySeconds) + cooldownSeconds
     }
 
     public var totalDurationSeconds: Int {
@@ -73,6 +76,8 @@ public struct DrillScheduleCore: Sendable, Equatable {
         recoverySeconds: Double,
         isWalkRecovery: Bool? = nil,
         readinessState: String = "productive",
+        rampLeadInSeconds: Int = 0,
+        isIndoor: Bool = false,
         phases: [DrillPhaseSpec]? = nil
     ) {
         self.drillIdentifier = drillIdentifier
@@ -85,6 +90,8 @@ public struct DrillScheduleCore: Sendable, Equatable {
         let isWalk = isWalkRecovery ?? Self.defaultIsWalkRecovery(for: drillIdentifier)
         self.isWalkRecovery = isWalk
         self.readinessState = readinessState
+        self.rampLeadInSeconds = max(0, rampLeadInSeconds)
+        self.isIndoor = isIndoor
         if let providedPhases = phases {
             self.phases = providedPhases
         } else {
@@ -96,7 +103,9 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 iterations: iterations,
                 workSeconds: workSeconds,
                 recoverySeconds: recoverySeconds,
-                isWalkRecovery: isWalk
+                isWalkRecovery: isWalk,
+                rampLeadInSeconds: max(0, rampLeadInSeconds),
+                isIndoor: isIndoor
             )
         }
     }
@@ -198,13 +207,59 @@ public struct DrillScheduleCore: Sendable, Equatable {
     }
 
     public static func schedule(for drillIdentifier: String, durationMinutes: Int) -> DrillScheduleCore {
-        schedule(for: drillIdentifier, durationMinutes: durationMinutes, readinessState: "productive")
+        schedule(for: drillIdentifier, durationMinutes: durationMinutes, readinessState: "productive", isIndoor: false)
+    }
+
+    /// Resolves the best-matching schedule for post-run evaluation given the effective duration in seconds.
+    ///
+    /// Checks standard (`"productive"`) alongside modulated (`"acuteFatigue"`, `"deload"`) schedules so
+    /// trimmed 7-minute primers (`420s`, 2 reps) are graded against 2 reps instead of 4.
+    public static func evaluationSchedule(
+        for drillIdentifier: String,
+        effectiveDurationSeconds: Double,
+        isIndoor: Bool = false
+    ) -> DrillScheduleCore {
+        let rawMinutes = max(1, Int((effectiveDurationSeconds / 60.0).rounded()))
+        let canonicalMins = canonicalTemplateMinutes(forRawMinutes: rawMinutes)
+        let productive = schedule(
+            for: drillIdentifier,
+            durationMinutes: canonicalMins,
+            readinessState: "productive",
+            isIndoor: isIndoor
+        )
+        guard effectiveDurationSeconds > 0 else { return productive }
+
+        let productiveTotal = Double(productive.totalDurationSeconds)
+        let productiveDiff = abs(productiveTotal - effectiveDurationSeconds)
+        guard productiveTotal > 0, productiveDiff > productiveTotal * 0.15 else {
+            return productive
+        }
+
+        let modulatedCandidates = ["acuteFatigue", "deload"].map {
+            schedule(
+                for: drillIdentifier,
+                durationMinutes: canonicalMins,
+                readinessState: $0,
+                isIndoor: isIndoor
+            )
+        }
+        if let bestModulated = modulatedCandidates.min(by: {
+            abs(Double($0.totalDurationSeconds) - effectiveDurationSeconds)
+                < abs(Double($1.totalDurationSeconds) - effectiveDurationSeconds)
+        }) {
+            let modulatedDiff = abs(Double(bestModulated.totalDurationSeconds) - effectiveDurationSeconds)
+            if productiveDiff - modulatedDiff >= 60.0 {
+                return bestModulated
+            }
+        }
+        return productive
     }
 
     public static func schedule(
         for drillIdentifier: String,
         durationMinutes: Int,
-        readinessState: String = "productive"
+        readinessState: String = "productive",
+        isIndoor: Bool = false
     ) -> DrillScheduleCore {
         let normalized = normalizeDrillIdentifier(drillIdentifier)
         let canonicalMins = canonicalTemplateMinutes(forRawMinutes: durationMinutes)
@@ -220,7 +275,8 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 workSeconds: Double(canonicalMins * 60),
                 recoverySeconds: 0,
                 isWalkRecovery: false,
-                readinessState: readinessState
+                readinessState: readinessState,
+                isIndoor: isIndoor
             )
         }
 
@@ -228,7 +284,7 @@ public struct DrillScheduleCore: Sendable, Equatable {
             let warmup: Double
             let cooldown: Double
             if canonicalMins == 5 {
-                warmup = 300.0
+                warmup = 0.0
                 cooldown = 0.0
             } else if canonicalMins == 10 {
                 warmup = 120.0
@@ -255,12 +311,16 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 workSeconds: steadySeconds,
                 recoverySeconds: 0,
                 isWalkRecovery: false,
-                readinessState: readinessState
+                readinessState: readinessState,
+                isIndoor: isIndoor
             )
         }
 
         if isAcuteFatigue && (normalized == "cadence_pyramids" || normalized == "rhythm_intervals") && canonicalMins == 10 {
-            let isWalk = defaultIsWalkRecovery(for: normalized)
+            let useIndoorRamp = isIndoor && normalized == "cadence_pyramids"
+            let isWalk = useIndoorRamp ? false : defaultIsWalkRecovery(for: normalized)
+            let ramp = useIndoorRamp ? 5 : 0
+            let recSeconds: Double = useIndoorRamp ? 40.0 : 45.0
             return DrillScheduleCore(
                 drillIdentifier: drillIdentifier,
                 durationMinutes: canonicalMins,
@@ -268,14 +328,28 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 cooldownSeconds: 180,
                 iterations: 2,
                 workSeconds: 30,
-                recoverySeconds: 45,
+                recoverySeconds: recSeconds,
                 isWalkRecovery: isWalk,
-                readinessState: readinessState
+                readinessState: readinessState,
+                rampLeadInSeconds: ramp,
+                isIndoor: isIndoor
             )
         }
 
         let warmupSeconds: Double
-        if normalized == "strides" && canonicalMins == 15 {
+        if normalized == "strides" && isIndoor {
+            if canonicalMins <= 5 {
+                warmupSeconds = 60.0
+            } else if canonicalMins == 10 {
+                warmupSeconds = 120.0
+            } else if canonicalMins == 15 {
+                warmupSeconds = 240.0
+            } else if canonicalMins >= 30 {
+                warmupSeconds = 240.0
+            } else {
+                warmupSeconds = 180.0
+            }
+        } else if normalized == "strides" && canonicalMins == 15 {
             warmupSeconds = 300.0
         } else if canonicalMins == 5 {
             warmupSeconds = 60.0
@@ -290,7 +364,9 @@ public struct DrillScheduleCore: Sendable, Equatable {
         let standardIterations: Int
         let standardWorkSeconds: Double
         let standardRecoverySeconds: Double
-        let isWalk = defaultIsWalkRecovery(for: normalized)
+        var isWalk = defaultIsWalkRecovery(for: normalized)
+        var rampLeadInSeconds = 0
+        var trimRampFromRecovery = false
 
         switch normalized {
         case "cadence_pyramids":
@@ -305,6 +381,11 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 standardIterations = 4; standardWorkSeconds = 90; standardRecoverySeconds = 90
             default:
                 standardIterations = 6; standardWorkSeconds = 90; standardRecoverySeconds = 120
+            }
+            if isIndoor {
+                isWalk = false
+                rampLeadInSeconds = 5
+                trimRampFromRecovery = true
             }
         case "rhythm_intervals":
             switch canonicalMins {
@@ -333,15 +414,30 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 standardIterations = 4; standardWorkSeconds = 180; standardRecoverySeconds = 180
             }
         case "strides":
-            switch canonicalMins {
-            case ..<10:
-                standardIterations = 3; standardWorkSeconds = 15; standardRecoverySeconds = 45
-            case 10:
-                standardIterations = 4; standardWorkSeconds = 15; standardRecoverySeconds = 45
-            case 15:
-                standardIterations = 6; standardWorkSeconds = 20; standardRecoverySeconds = 60
-            default:
-                standardIterations = 8; standardWorkSeconds = 30; standardRecoverySeconds = 90
+            if isIndoor {
+                isWalk = false
+                rampLeadInSeconds = 10
+                switch canonicalMins {
+                case ..<10:
+                    standardIterations = 3; standardWorkSeconds = 20; standardRecoverySeconds = 40
+                case 10:
+                    standardIterations = 4; standardWorkSeconds = 25; standardRecoverySeconds = 55
+                case 15:
+                    standardIterations = 6; standardWorkSeconds = 25; standardRecoverySeconds = 50
+                default:
+                    standardIterations = 8; standardWorkSeconds = 30; standardRecoverySeconds = 70
+                }
+            } else {
+                switch canonicalMins {
+                case ..<10:
+                    standardIterations = 3; standardWorkSeconds = 15; standardRecoverySeconds = 45
+                case 10:
+                    standardIterations = 4; standardWorkSeconds = 15; standardRecoverySeconds = 45
+                case 15:
+                    standardIterations = 6; standardWorkSeconds = 20; standardRecoverySeconds = 60
+                default:
+                    standardIterations = 8; standardWorkSeconds = 30; standardRecoverySeconds = 90
+                }
             }
         case "neuromuscular_primer", "hill_bounds":
             switch canonicalMins {
@@ -380,7 +476,8 @@ public struct DrillScheduleCore: Sendable, Equatable {
             }
         }
 
-        let standardIntervalSeconds = Double(standardIterations) * (standardWorkSeconds + standardRecoverySeconds)
+        let standardCycleRamp = trimRampFromRecovery ? 0.0 : Double(rampLeadInSeconds)
+        let standardIntervalSeconds = Double(standardIterations) * (standardCycleRamp + standardWorkSeconds + standardRecoverySeconds)
         let targetTotalSeconds = Double(canonicalMins * 60)
         let standardCooldownSeconds = max(0.0, targetTotalSeconds - warmupSeconds - standardIntervalSeconds)
 
@@ -409,17 +506,21 @@ public struct DrillScheduleCore: Sendable, Equatable {
 
         let finalIterations: Int
         let finalWorkSeconds: Double
-        let finalRecoverySeconds: Double
+        let rawFinalRecoverySeconds: Double
 
         if isModulated {
             finalIterations = max(2, Int((Double(standardIterations) * volumeScale).rounded()))
-            finalRecoverySeconds = Double(Int((standardRecoverySeconds * recoveryScale / 5.0).rounded()) * 5)
+            rawFinalRecoverySeconds = Double(Int((standardRecoverySeconds * recoveryScale / 5.0).rounded()) * 5)
             finalWorkSeconds = standardWorkSeconds
         } else {
             finalIterations = standardIterations
             finalWorkSeconds = standardWorkSeconds
-            finalRecoverySeconds = standardRecoverySeconds
+            rawFinalRecoverySeconds = standardRecoverySeconds
         }
+
+        let finalRecoverySeconds = trimRampFromRecovery
+            ? max(15.0, rawFinalRecoverySeconds - Double(rampLeadInSeconds))
+            : rawFinalRecoverySeconds
 
         return DrillScheduleCore(
             drillIdentifier: drillIdentifier,
@@ -430,7 +531,9 @@ public struct DrillScheduleCore: Sendable, Equatable {
             workSeconds: finalWorkSeconds,
             recoverySeconds: finalRecoverySeconds,
             isWalkRecovery: isWalk,
-            readinessState: readinessState
+            readinessState: readinessState,
+            rampLeadInSeconds: rampLeadInSeconds,
+            isIndoor: isIndoor
         )
     }
 

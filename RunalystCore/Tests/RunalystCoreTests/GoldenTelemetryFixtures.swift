@@ -238,3 +238,87 @@ struct BucketTelemetrySample: Codable, Sendable {
         )
     }
 }
+
+extension GoldenTelemetryFixtures {
+    /// Faithful 2026-11-23 `PK=97` combined indoor treadmill fixture (45:06 total):
+    /// 10m Cadence Pyramids primer (147/154/151/155 SPM work reps), 4m warmup, steady 5:52–5:58/km
+    /// main tempo through 40:34 (2434s) with brief wrist-glance dips + internal gap, and 4.5m cooldown.
+    static func treadmillPK97CombinedBuckets(startDate: Date = Date(timeIntervalSince1970: 1_763_903_160)) -> (
+        primerBuckets: [TelemetryBucket],
+        mainRunBuckets: [TelemetryBucket],
+        workoutStartDate: Date,
+        primerEndOffsetSeconds: TimeInterval
+    ) {
+        var primer: [TelemetryBucket] = []
+        var offset: TimeInterval = 0.0
+
+        func appendPrimerSegment(duration: TimeInterval, pace: Double, cadence: Double, hr: Double) {
+            let steps = max(1, Int((duration / 15.0).rounded()))
+            let chunkDur = duration / Double(steps)
+            for _ in 0..<steps {
+                primer.append(TelemetryBucket(
+                    timestamp: startDate.addingTimeInterval(offset),
+                    durationSeconds: chunkDur,
+                    distanceMeters: (chunkDur * 1000.0) / pace,
+                    paceSecondsPerKm: pace,
+                    cadenceSPM: cadence,
+                    heartRateBPM: hr
+                ))
+                offset += chunkDur
+            }
+        }
+
+        // 10m Primer (600s): 2m warmup + 4x(35s/40s) + 3m cooldown = 600s
+        appendPrimerSegment(duration: 120.0, pace: 540.0, cadence: 132.0, hr: 118.0)
+        appendPrimerSegment(duration: 35.0, pace: 390.0, cadence: 147.0, hr: 136.0)
+        appendPrimerSegment(duration: 40.0, pace: 495.0, cadence: 130.0, hr: 129.0)
+        appendPrimerSegment(duration: 35.0, pace: 365.0, cadence: 154.0, hr: 145.0)
+        appendPrimerSegment(duration: 40.0, pace: 500.0, cadence: 130.0, hr: 136.0)
+        appendPrimerSegment(duration: 35.0, pace: 360.0, cadence: 151.0, hr: 148.0)
+        appendPrimerSegment(duration: 40.0, pace: 495.0, cadence: 130.0, hr: 141.0)
+        appendPrimerSegment(duration: 35.0, pace: 355.0, cadence: 155.0, hr: 152.0)
+        appendPrimerSegment(duration: 220.0, pace: 560.0, cadence: 120.0, hr: 125.0)
+
+        let primerEnd = offset // 600s
+        var main: [TelemetryBucket] = []
+
+        // 4m warmup inside main (600s..840s -> omit recovery/warmup gap after primer to simulate trimmed break)
+        offset = 870.0
+        while offset < 2434.0 {
+            // Brief wrist-glance dip around 1500s at running speed >= 2.6 m/s (<= 6:25/km)
+            let isWristGlance = offset >= 1500.0 && offset < 1530.0
+            let isGap = offset >= 1800.0 && offset < 1890.0
+            if !isGap {
+                let dur = min(15.0, 2434.0 - offset)
+                let pace = (offset.truncatingRemainder(dividingBy: 60.0) < 30.0) ? 352.0 : 358.0
+                let cadence = isWristGlance ? 121.0 : 153.0
+                main.append(TelemetryBucket(
+                    timestamp: startDate.addingTimeInterval(offset),
+                    durationSeconds: dur,
+                    distanceMeters: (dur * 1000.0) / pace,
+                    paceSecondsPerKm: pace,
+                    cadenceSPM: cadence,
+                    heartRateBPM: 162.0
+                ))
+            }
+            offset += 15.0
+        }
+
+        // 4.5m cooldown ending at 2706s (45:06)
+        offset = 2434.0
+        while offset < 2706.0 {
+            let dur = min(15.0, 2706.0 - offset)
+            main.append(TelemetryBucket(
+                timestamp: startDate.addingTimeInterval(offset),
+                durationSeconds: dur,
+                distanceMeters: (dur * 1000.0) / 580.0,
+                paceSecondsPerKm: 580.0,
+                cadenceSPM: 118.0,
+                heartRateBPM: 132.0
+            ))
+            offset += 15.0
+        }
+
+        return (primer, main, startDate, primerEnd)
+    }
+}

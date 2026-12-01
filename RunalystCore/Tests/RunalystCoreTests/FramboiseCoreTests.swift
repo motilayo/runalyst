@@ -234,4 +234,122 @@ struct FramboiseCoreTests {
         #expect(drillMatch?.drillIdentifier == "tempo_surges")
         #expect(drillMatch?.detectedIntervalCount == 4)
     }
+
+    @Test("Uniform high-HR run with steady cadence floor never classifies as Fartlek")
+    func uniformHighHRRunNeverClassifiesAsFartlek() {
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        var buckets: [TelemetryBucket] = []
+        var t = 0.0
+
+        // Irregular-duration segments with steady high cadence (>= 151 SPM), high HR, and ~60 s/km contrast
+        // designed so extracted cycles fail regularityScore (< 0.65), symmetryScore (< 0.70), and walk-recovery gates
+        let segments: [(count: Int, pace: Double, cadence: Double, hr: Double)] = [
+            (16, 306.0, 162.0, 174.0), // 240s faster effort
+            (4, 366.0, 152.0, 169.0),  // 60s steady recovery jog
+            (4, 306.0, 163.0, 175.0),  // 60s faster effort
+            (16, 366.0, 151.0, 168.0), // 240s steady recovery jog
+            (24, 306.0, 162.0, 176.0), // 360s faster effort
+            (16, 366.0, 152.0, 170.0)  // 240s steady recovery jog (trailing so not monotonic progression)
+        ]
+
+        for seg in segments {
+            for _ in 0..<seg.count {
+                buckets.append(TelemetryBucket(
+                    timestamp: baseDate.addingTimeInterval(t),
+                    durationSeconds: 15.0,
+                    distanceMeters: (15.0 / seg.pace) * 1000.0,
+                    paceSecondsPerKm: seg.pace,
+                    cadenceSPM: seg.cadence,
+                    heartRateBPM: seg.hr
+                ))
+                t += 15.0
+            }
+        }
+
+        let cycles = IntervalSegmenterCore.extractOscillationCycles(buckets: buckets)
+        let regularity = IntervalSegmenterCore.calculateCycleRegularity(cycles: cycles)
+        let recoveryFloor = RunClassifierCore.calculateRecoveryCadenceFloor(buckets: buckets, cycles: cycles)
+        let structuredIntervals = RunClassifierCore.hasStructuredIntervalPattern(buckets: buckets)
+
+        #expect(cycles.count >= 3)
+        #expect(recoveryFloor >= 150.0)
+        #expect(!structuredIntervals)
+        #expect(regularity < 0.65)
+
+        let classification = RunClassifierCore.classifyRun(
+            buckets: buckets,
+            cv: 0.089,
+            slope: -0.05,
+            zone4: 0.85,
+            durationMinutes: t / 60.0,
+            averageHR: 172.0,
+            paceDelta: -20.0,
+            cycles: cycles
+        )
+        #expect(classification != "Fartlek")
+        #expect(classification == "Tempo Run" || classification == "Steady Effort")
+    }
+
+    @Test("PK=97 wrist-glance cadence dip at >= 2.2 m/s is rescued and steady indoor 5:52-5:58/km tempo is not promoted to Intervals")
+    func testPK97WristGlanceRescueAndSteadyIndoorTempoNonPromotion() {
+        let fixture = GoldenTelemetryFixtures.treadmillPK97CombinedBuckets()
+        let smoothed = TreadmillKinematicsCore.applyWristPaceSmoothing(buckets: fixture.mainRunBuckets)
+        let trimmed = FramboiseCore.filterRunningSamples(buckets: smoothed)
+
+        // Running-speed buckets (~355 s/km = 2.81 m/s >= 2.2 m/s) during brief wrist-glance dip (121 SPM) survive
+        #expect(trimmed.contains(where: { abs($0.cadenceSPM - 121.0) < 0.5 }))
+        // Sustained 270s walking cooldown (~118 SPM, clamped to ~2.26 m/s) must still be trimmed, not rescued
+        #expect(!trimmed.contains(where: { abs($0.cadenceSPM - 118.0) < 0.5 }))
+
+        // Smoothed distance stays synced with smoothed pace
+        for b in smoothed {
+            if b.paceSecondsPerKm > 0 {
+                let derivedPace = (b.durationSeconds * 1000.0) / b.distanceMeters
+                #expect(abs(derivedPace - b.paceSecondsPerKm) < 0.5)
+            }
+        }
+
+        let paceCV = FramboiseCore.calculatePaceCV(bucketPaces: trimmed.map(\.paceSecondsPerKm))
+        let z4 = FramboiseCore.calculatePercentZone4(bucketHRs: trimmed.map(\.heartRateBPM), maxHR: 188.0)
+        let classification = RunClassifierCore.classifyRun(
+            buckets: trimmed,
+            cv: paceCV,
+            slope: 0.0,
+            zone4: z4,
+            durationMinutes: 26.0,
+            averageHR: 162.0,
+            isIndoor: true
+        )
+        #expect(classification != "Intervals")
+        #expect(classification == "Tempo Run" || classification == "Steady Effort")
+    }
+
+    @Test("filterRunningSamples rejects zero-HR zero-cadence speed artifacts and calculateWorkingAverages preserves cadence and distance caps")
+    func testZeroHRSensorArtifactRejectionAndDistanceCap() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let buckets = [
+            // Paused treadmill / dead-sensor artifact: HR = 0, cadence = 0, fast speed -> Drop
+            TelemetryBucket(timestamp: now, durationSeconds: 180, distanceMeters: 545, paceSecondsPerKm: 330, cadenceSPM: 0, heartRateBPM: 0),
+            // Legitimate wrist-drop bucket: HR > 0, cadence = 0, running speed -> Keep
+            TelemetryBucket(timestamp: now.addingTimeInterval(180), durationSeconds: 30, distanceMeters: 80, paceSecondsPerKm: 375, cadenceSPM: 0, heartRateBPM: 142),
+            // Active running buckets
+            TelemetryBucket(timestamp: now.addingTimeInterval(210), durationSeconds: 30, distanceMeters: 70, paceSecondsPerKm: 428, cadenceSPM: 148, heartRateBPM: 144),
+            TelemetryBucket(timestamp: now.addingTimeInterval(240), durationSeconds: 30, distanceMeters: 70, paceSecondsPerKm: 428, cadenceSPM: 150, heartRateBPM: 146)
+        ]
+
+        let trimmed = FramboiseCore.filterRunningSamples(buckets: buckets)
+        #expect(trimmed.count == 3)
+        #expect(!trimmed.contains(where: { $0.heartRateBPM <= 0 && $0.cadenceSPM <= 0 }))
+
+        // Excludes cadence == 0 wrist-drop bucket from cadence denominator: (148 + 150) / 2 = 149
+        // Caps workingDistance to rawWorkoutDistance (200m < 220m summed)
+        let averages = FramboiseCore.calculateWorkingAverages(
+            trimmed: trimmed,
+            rawWorkoutDuration: 270,
+            rawWorkoutDistance: 200,
+            originalBucketCount: buckets.count
+        )
+        #expect(abs(averages.workingCadence - 149.0) < 0.001)
+        #expect(averages.workingDistance == 200.0)
+    }
 }

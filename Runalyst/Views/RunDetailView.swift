@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import SwiftData
-import WorkoutKit
 import RunalystCore
 
 struct RunDetailView: View {
@@ -308,7 +307,9 @@ struct RunDetailView: View {
                                 }
                                 runRecord.framboiseTags.append(drillTag)
                             }
-                            if let parentClass = PreRunDrillId.correspondingClassification(for: canonical),
+                            let isCombinedMainWorkout = (runRecord.primerSegmentEndOffsetSeconds ?? 0) > 0 && !runRecord.isPrimerWorkout
+                            if !isCombinedMainWorkout,
+                               let parentClass = PreRunDrillId.correspondingClassification(for: canonical),
                                runRecord.detectedTypeRaw != parentClass {
                                 runRecord.detectedTypeRaw = parentClass
                             }
@@ -326,7 +327,10 @@ struct RunDetailView: View {
                                     baselineCadence: thirtyDayCadence,
                                     workoutDuration: runRecord.duration,
                                     oscDelta: oscDelta,
-                                    targetCadenceOverride: targetOverride
+                                    targetCadenceOverride: targetOverride,
+                                    primerSegmentEndOffsetSeconds: runRecord.primerSegmentEndOffsetSeconds,
+                                    workoutStartDate: workout.startDate,
+                                    isIndoor: runRecord.isIndoor ?? runRecord.signature?.isIndoor ?? false
                                 )
                                 runRecord.framboiseTags.removeAll {
                                     $0.hasPrefix("drillIntervals:") ||

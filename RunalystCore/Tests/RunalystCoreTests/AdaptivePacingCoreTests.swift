@@ -102,6 +102,58 @@ struct AdaptivePacingCoreTests {
         #expect(adjustments.isEmpty, "Zero surge or recover adjustments allowed in monitor-only mode")
     }
 
+    @Test("Indoor free run with 50% speed dropout during calibration locks observed pace (~415 s/km) and seeds cadence")
+    func testIndoorFreeRunSpeedDropoutFallback() {
+        let freeIntent = PacingSessionIntent(
+            targetPaceSecondsPerKm: nil,
+            intent: .steady,
+            subjectiveDistress: false,
+            validForDay: "2026-11-18"
+        )
+        let config = AdaptivePacingConfiguration.forWatchCompanion(intent: .adaptiveBase)
+        var core = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: freeIntent,
+            location: .indoor,
+            configuration: config
+        )
+
+        let observedSpeedMPS = 1000.0 / 415.0 // ~2.4096 m/s (415 s/km)
+        var calibrationCompleteTarget: Int?
+        var calibrationCompleteAdjustmentsEnabled: Bool?
+        var latestDisplay: PacingDisplayState?
+
+        for s in 1...430 {
+            let hasBatchedSample = (s % 2 == 0)
+            let tick = TelemetryTick(
+                elapsedSeconds: TimeInterval(s),
+                heartRateBPM: 148.0,
+                speedMetersPerSecond: hasBatchedSample ? observedSpeedMPS : nil,
+                cadenceSPM: hasBatchedSample ? 162.0 : nil
+            )
+            let result = core.ingest(tick)
+            latestDisplay = result.display
+            for event in result.events {
+                if case .calibrationComplete(let target, let enabled) = event {
+                    calibrationCompleteTarget = target
+                    calibrationCompleteAdjustmentsEnabled = enabled
+                }
+            }
+        }
+
+        #expect(calibrationCompleteTarget != nil)
+        #expect(calibrationCompleteTarget != 300)
+        if let lockedTarget = calibrationCompleteTarget {
+            #expect(abs(lockedTarget - 415) <= 2, "Expected observed indoor fallback pace ~415 s/km, got \(lockedTarget)")
+        }
+        #expect(calibrationCompleteAdjustmentsEnabled == false)
+        #expect(core.calibratedIndoorBaselineSpeedMPS != nil)
+        #expect(core.currentTargetCadenceSPM == 162)
+        #expect(core.cadenceBaselineSPM == 162)
+        #expect(latestDisplay?.targetPaceSecondsPerKm == calibrationCompleteTarget)
+        #expect(latestDisplay?.targetCadenceSPM == 162)
+    }
+
     // MARK: - Hysteresis & Damping Tests
 
     @Test("Hysteresis: 90 s refractory period blocks oscillating adjustments")
@@ -406,8 +458,8 @@ struct AdaptivePacingCoreTests {
         }
         #expect(driftEvents.count == 1, "12th consecutive second in .tooSlow must emit exactly one .paceDrift alert")
 
-        // 4. Next 255 ticks continue in .tooSlow (20s burst + 235s cooldown) -> suppressed
-        for _ in 1...255 {
+        // 4. Next 280 ticks continue in .tooSlow (45s burst + 235s cooldown) -> suppressed
+        for _ in 1...280 {
             let tick = TelemetryTick(
                 elapsedSeconds: TimeInterval(currentTick),
                 heartRateBPM: 145.0,
@@ -509,5 +561,16 @@ struct AdaptivePacingCoreTests {
         #expect(onTargetSpec.haptic == .none)
         #expect(onTargetSpec.voiceCueText == nil)
         #expect(onTargetSpec.accentToken == .neutral)
+    }
+
+    @Test("resolveDeviationTitle suppresses Too Slow / Too Fast indoors, during .recover, and in .effortEase")
+    func testResolveDeviationTitleSuppressesContradictions() {
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooSlow, location: .indoor, state: .tracking, activeBlock: .none) == "")
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooFast, location: .indoor, state: .tracking, activeBlock: .none) == "")
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooSlow, location: .outdoor, state: .recover, activeBlock: .none) == "")
+        let easeBlock = AdaptiveBlockState(kind: .effortEase, remainingSeconds: 60, displayBadgeText: "EASE EFFORT")
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooSlow, location: .outdoor, state: .tracking, activeBlock: easeBlock) == "")
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooSlow, location: .outdoor, state: .tracking, activeBlock: .none, isEasyPrescribedStep: true) == "")
+        #expect(AdaptivePacingCore.resolveDeviationTitle(for: .tooSlow, location: .outdoor, state: .tracking, activeBlock: .none) == "Too Slow")
     }
 }

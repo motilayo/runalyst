@@ -297,7 +297,6 @@ public enum BanisterReadinessCore {
         let day28Cutoff = calendar.date(byAdding: .day, value: -28, to: now) ?? now.addingTimeInterval(-28 * 24 * 3600)
         let trailingRuns = mainRuns.filter { $0.date >= day28Cutoff }
         let totalTrailingDurationMins = trailingRuns.map { $0.durationSeconds / 60.0 }.reduce(0, +)
-        let trailingWeeklyDurationMinutes = totalTrailingDurationMins > 0 ? (totalTrailingDurationMins / 4.0) : 150.0
 
         var uniqueTrailingDays = Set<DateComponents>()
         for run in trailingRuns {
@@ -310,6 +309,11 @@ public enum BanisterReadinessCore {
         let cutoff48h = calendar.date(byAdding: .day, value: -2, to: startOfToday) ?? now.addingTimeInterval(-48 * 3600)
         let runs48h = samples.filter { $0.date <= now && $0.date >= cutoff48h }
         let last48hDurationMinutes = runs48h.map { $0.durationSeconds / 60.0 }.reduce(0, +)
+
+        let hasChronicHistoryPriorTo48h = trailingRuns.contains(where: { $0.date < cutoff48h })
+        let trailingWeeklyDurationMinutes = (totalTrailingDurationMins > 0 && hasChronicHistoryPriorTo48h)
+            ? (totalTrailingDurationMins / 4.0)
+            : 150.0
         let volumeRatio48h = trailingWeeklyDurationMinutes > 0 ? (last48hDurationMinutes / trailingWeeklyDurationMinutes) : 0.0
 
         // 4. Consecutive Run Days (Streak)

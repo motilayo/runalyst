@@ -120,6 +120,12 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
     public let trackSnapshot: LiveTrackSnapshot?
     /// Bounded 8-minute rolling trajectory summary, or `nil` when omitted.
     public let trajectorySummary: LiveTrajectorySummary?
+    /// Active prescribed segment title (e.g. "Cadence Pyramids"), or `nil` outside a session plan.
+    public let segmentTitle: String?
+    /// Active prescribed segment index label (e.g. "1/2"), or `nil` outside a session plan.
+    public let segmentIndexLabel: String?
+    /// Remaining seconds in the active prescribed segment, or `nil` outside a session plan.
+    public let segmentRemainingSeconds: Int?
 
     public init(
         schemaVersion: Int = WatchLiveRunSnapshot.currentSchemaVersion,
@@ -146,7 +152,10 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
         activeTactileCue: ActiveTactileCue? = nil,
         updatedAtEpochSeconds: TimeInterval,
         trackSnapshot: LiveTrackSnapshot? = nil,
-        trajectorySummary: LiveTrajectorySummary? = nil
+        trajectorySummary: LiveTrajectorySummary? = nil,
+        segmentTitle: String? = nil,
+        segmentIndexLabel: String? = nil,
+        segmentRemainingSeconds: Int? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.phase = phase
@@ -173,6 +182,104 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
         self.updatedAtEpochSeconds = updatedAtEpochSeconds
         self.trackSnapshot = trackSnapshot
         self.trajectorySummary = trajectorySummary
+        self.segmentTitle = segmentTitle
+        self.segmentIndexLabel = segmentIndexLabel
+        self.segmentRemainingSeconds = segmentRemainingSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case phase
+        case location
+        case runIntent
+        case prescribedDrillTitle
+        case stateTitle
+        case biometricStatusLabel
+        case biometricStatusToken
+        case filteredPaceFormatted
+        case targetPaceFormatted
+        case filteredHeartRateFormatted
+        case filteredCadenceFormatted
+        case elapsedTimeFormatted
+        case deviationTitle
+        case paceGaugeNormalizedPosition
+        case targetBandLowerNormalized
+        case targetBandUpperNormalized
+        case calibrationProgress
+        case completedDebrief
+        case activeBlockBadge
+        case activeBlockRemainingFormatted
+        case activeTactileCue
+        case updatedAtEpochSeconds
+        case trackSnapshot
+        case trajectorySummary
+        case segmentTitle
+        case segmentIndexLabel
+        case segmentRemainingSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        self.phase = try container.decode(WatchCompanionPhase.self, forKey: .phase)
+        self.location = try container.decode(PacingLocation.self, forKey: .location)
+        self.runIntent = try container.decode(WatchRunIntent.self, forKey: .runIntent)
+        self.prescribedDrillTitle = try container.decodeIfPresent(String.self, forKey: .prescribedDrillTitle)
+        self.stateTitle = try container.decode(String.self, forKey: .stateTitle)
+        self.biometricStatusLabel = try container.decode(String.self, forKey: .biometricStatusLabel)
+        self.biometricStatusToken = try container.decode(PacingAccentToken.self, forKey: .biometricStatusToken)
+        self.filteredPaceFormatted = try container.decode(String.self, forKey: .filteredPaceFormatted)
+        self.targetPaceFormatted = try container.decode(String.self, forKey: .targetPaceFormatted)
+        self.filteredHeartRateFormatted = try container.decode(String.self, forKey: .filteredHeartRateFormatted)
+        self.filteredCadenceFormatted = try container.decode(String.self, forKey: .filteredCadenceFormatted)
+        self.elapsedTimeFormatted = try container.decode(String.self, forKey: .elapsedTimeFormatted)
+        self.deviationTitle = try container.decode(String.self, forKey: .deviationTitle)
+        self.paceGaugeNormalizedPosition = try container.decode(Double.self, forKey: .paceGaugeNormalizedPosition)
+        self.targetBandLowerNormalized = try container.decode(Double.self, forKey: .targetBandLowerNormalized)
+        self.targetBandUpperNormalized = try container.decode(Double.self, forKey: .targetBandUpperNormalized)
+        self.calibrationProgress = try container.decodeIfPresent(Double.self, forKey: .calibrationProgress)
+        self.completedDebrief = try container.decodeIfPresent(WatchRunDebrief.self, forKey: .completedDebrief)
+        self.activeBlockBadge = try container.decodeIfPresent(String.self, forKey: .activeBlockBadge)
+        self.activeBlockRemainingFormatted = try container.decodeIfPresent(String.self, forKey: .activeBlockRemainingFormatted)
+        self.activeTactileCue = try container.decodeIfPresent(ActiveTactileCue.self, forKey: .activeTactileCue)
+        self.updatedAtEpochSeconds = try container.decode(TimeInterval.self, forKey: .updatedAtEpochSeconds)
+        self.trackSnapshot = try container.decodeIfPresent(LiveTrackSnapshot.self, forKey: .trackSnapshot)
+        self.trajectorySummary = try container.decodeIfPresent(LiveTrajectorySummary.self, forKey: .trajectorySummary)
+        self.segmentTitle = try container.decodeIfPresent(String.self, forKey: .segmentTitle)
+        self.segmentIndexLabel = try container.decodeIfPresent(String.self, forKey: .segmentIndexLabel)
+        self.segmentRemainingSeconds = try container.decodeIfPresent(Int.self, forKey: .segmentRemainingSeconds)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(phase, forKey: .phase)
+        try container.encode(location, forKey: .location)
+        try container.encode(runIntent, forKey: .runIntent)
+        try container.encodeIfPresent(prescribedDrillTitle, forKey: .prescribedDrillTitle)
+        try container.encode(stateTitle, forKey: .stateTitle)
+        try container.encode(biometricStatusLabel, forKey: .biometricStatusLabel)
+        try container.encode(biometricStatusToken, forKey: .biometricStatusToken)
+        try container.encode(filteredPaceFormatted, forKey: .filteredPaceFormatted)
+        try container.encode(targetPaceFormatted, forKey: .targetPaceFormatted)
+        try container.encode(filteredHeartRateFormatted, forKey: .filteredHeartRateFormatted)
+        try container.encode(filteredCadenceFormatted, forKey: .filteredCadenceFormatted)
+        try container.encode(elapsedTimeFormatted, forKey: .elapsedTimeFormatted)
+        try container.encode(deviationTitle, forKey: .deviationTitle)
+        try container.encode(paceGaugeNormalizedPosition, forKey: .paceGaugeNormalizedPosition)
+        try container.encode(targetBandLowerNormalized, forKey: .targetBandLowerNormalized)
+        try container.encode(targetBandUpperNormalized, forKey: .targetBandUpperNormalized)
+        try container.encodeIfPresent(calibrationProgress, forKey: .calibrationProgress)
+        try container.encodeIfPresent(completedDebrief, forKey: .completedDebrief)
+        try container.encodeIfPresent(activeBlockBadge, forKey: .activeBlockBadge)
+        try container.encodeIfPresent(activeBlockRemainingFormatted, forKey: .activeBlockRemainingFormatted)
+        try container.encodeIfPresent(activeTactileCue, forKey: .activeTactileCue)
+        try container.encode(updatedAtEpochSeconds, forKey: .updatedAtEpochSeconds)
+        try container.encodeIfPresent(trackSnapshot, forKey: .trackSnapshot)
+        try container.encodeIfPresent(trajectorySummary, forKey: .trajectorySummary)
+        try container.encodeIfPresent(segmentTitle, forKey: .segmentTitle)
+        try container.encodeIfPresent(segmentIndexLabel, forKey: .segmentIndexLabel)
+        try container.encodeIfPresent(segmentRemainingSeconds, forKey: .segmentRemainingSeconds)
     }
 
     /// Whether this snapshot schema version is supported by the compiled runtime.
@@ -204,7 +311,7 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
         return (nowEpochSeconds - updatedAtEpochSeconds) > maxAgeSeconds
     }
 
-    /// High-level presentation header title (Run Debrief on completion, paused notice, prescribed drill if present, or run intent).
+    /// High-level presentation header title (Run Debrief on completion, paused notice, active segment title, prescribed drill if within primer window, or run intent).
     public var headerTitle: String {
         if phase == .completed {
             return "Run Debrief"
@@ -212,15 +319,53 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
         if phase == .paused {
             return "Apple Watch Paused"
         }
-        if let prescribed = prescribedDrillTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !prescribed.isEmpty {
+        if let activeSegment = segmentTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !activeSegment.isEmpty {
+            return activeSegment
+        }
+        if let prescribed = prescribedDrillTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prescribed.isEmpty,
+           Self.parseElapsedSeconds(elapsedTimeFormatted) <= 1200 {
             return prescribed
         }
         return runIntent.title
     }
 
+    /// Parses `"m:ss"` or `"h:mm:ss"` elapsed strings into total seconds.
+    internal static func parseElapsedSeconds(_ formatted: String) -> Int {
+        let parts = formatted.split(separator: ":").compactMap { Int($0) }
+        switch parts.count {
+        case 2:
+            return parts[0] * 60 + parts[1]
+        case 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        default:
+            return 0
+        }
+    }
+
     /// Pre-computed subtitle combining run intent and environment (e.g. "Adaptive Base • Outdoor").
     public var intentAndLocationSubtitle: String {
         "\(runIntent.title) • \(location.title)"
+    }
+
+    /// Pre-formatted remaining countdown for the active prescribed segment (e.g. "6:45"), or `nil`.
+    public var segmentRemainingFormatted: String? {
+        Self.formatSegmentRemaining(seconds: segmentRemainingSeconds)
+    }
+
+    /// Pure formatter for remaining segment countdown seconds (`m:ss`), or `nil` when absent or negative.
+    public static func formatSegmentRemaining(seconds: Int?) -> String? {
+        guard let seconds, seconds >= 0 else { return nil }
+        return AdaptivePacingCore.formatMinutesSeconds(seconds)
+    }
+
+    /// Compact combined segment step label (e.g. "1/2 · Cadence Pyramids"), or `nil` when inactive.
+    public static func formatSegmentStepLabel(indexLabel: String?, title: String?) -> String? {
+        let parts = [indexLabel, title]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " · ")
     }
 
     /// Factory mapping an active `PacingDisplayState` and context to a pure `WatchLiveRunSnapshot`.
@@ -235,6 +380,9 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
         useMetricSystem: Bool = true,
         trackSnapshot: LiveTrackSnapshot? = nil,
         trajectorySummary: LiveTrajectorySummary? = nil,
+        segmentTitle: String? = nil,
+        segmentIndexLabel: String? = nil,
+        segmentRemainingSeconds: Int? = nil,
         updatedAtEpochSeconds: TimeInterval
     ) -> WatchLiveRunSnapshot {
         let phase: WatchCompanionPhase = {
@@ -266,6 +414,13 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
             return displayState.stateTitle
         }()
 
+        let resolvedSegmentTitle = segmentTitle ?? (isCompleted ? nil : displayState.segmentTitle)
+        let resolvedSegmentIndex = segmentIndexLabel ?? (isCompleted ? nil : displayState.segmentIndexLabel)
+        let resolvedSegmentRemaining = segmentRemainingSeconds ?? (isCompleted ? nil : displayState.segmentRemainingSeconds)
+        let resolvedDeviationTitle = isCompleted ? "" : displayState.deviationTitle
+        let resolvedStatusLabel = isCompleted ? "Session Complete" : displayState.biometricStatusLabel
+        let resolvedStatusToken = isCompleted ? .vibrantGreen : displayState.biometricStatusToken
+
         return WatchLiveRunSnapshot(
             schemaVersion: currentSchemaVersion,
             phase: phase,
@@ -273,14 +428,14 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
             runIntent: runIntent,
             prescribedDrillTitle: prescribedDrillTitle,
             stateTitle: stateTitle,
-            biometricStatusLabel: displayState.biometricStatusLabel,
-            biometricStatusToken: displayState.biometricStatusToken,
+            biometricStatusLabel: resolvedStatusLabel,
+            biometricStatusToken: resolvedStatusToken,
             filteredPaceFormatted: displayState.filteredPaceFormatted(useMetric: useMetricSystem),
             targetPaceFormatted: displayState.targetPaceFormatted(useMetric: useMetricSystem),
             filteredHeartRateFormatted: displayState.filteredHeartRateFormatted,
             filteredCadenceFormatted: displayState.filteredCadenceFormatted,
             elapsedTimeFormatted: displayState.elapsedTimeFormatted,
-            deviationTitle: displayState.deviationTitle,
+            deviationTitle: resolvedDeviationTitle,
             paceGaugeNormalizedPosition: displayState.paceGaugeNormalizedPosition,
             targetBandLowerNormalized: displayState.targetBandLowerNormalized,
             targetBandUpperNormalized: displayState.targetBandUpperNormalized,
@@ -291,7 +446,10 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
             activeTactileCue: displayState.activeTactileCue,
             updatedAtEpochSeconds: updatedAtEpochSeconds,
             trackSnapshot: trackSnapshot,
-            trajectorySummary: trajectorySummary
+            trajectorySummary: trajectorySummary,
+            segmentTitle: resolvedSegmentTitle,
+            segmentIndexLabel: resolvedSegmentIndex,
+            segmentRemainingSeconds: resolvedSegmentRemaining
         )
     }
 
@@ -326,7 +484,10 @@ public struct WatchLiveRunSnapshot: Sendable, Codable, Equatable {
             activeTactileCue: nil,
             updatedAtEpochSeconds: updatedAtEpochSeconds,
             trackSnapshot: nil,
-            trajectorySummary: nil
+            trajectorySummary: nil,
+            segmentTitle: nil,
+            segmentIndexLabel: nil,
+            segmentRemainingSeconds: nil
         )
     }
 }
@@ -345,6 +506,9 @@ extension PacingDisplayState {
         useMetricSystem: Bool = true,
         trackSnapshot: LiveTrackSnapshot? = nil,
         trajectorySummary: LiveTrajectorySummary? = nil,
+        segmentTitle: String? = nil,
+        segmentIndexLabel: String? = nil,
+        segmentRemainingSeconds: Int? = nil,
         updatedAtEpochSeconds: TimeInterval
     ) -> WatchLiveRunSnapshot {
         WatchLiveRunSnapshot.from(
@@ -358,6 +522,9 @@ extension PacingDisplayState {
             useMetricSystem: useMetricSystem,
             trackSnapshot: trackSnapshot,
             trajectorySummary: trajectorySummary,
+            segmentTitle: segmentTitle,
+            segmentIndexLabel: segmentIndexLabel,
+            segmentRemainingSeconds: segmentRemainingSeconds,
             updatedAtEpochSeconds: updatedAtEpochSeconds
         )
     }

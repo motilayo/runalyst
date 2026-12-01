@@ -133,8 +133,8 @@ struct AdaptivePacingCadenceTests {
         }
         #expect(driftEvents.count == 1, "12th consecutive second must trigger exactly one cadence drift alert")
 
-        // 4. Next 255 ticks continue at 155 SPM (20s burst + 235s cooldown) -> suppressed
-        for _ in 1...255 {
+        // 4. Next 280 ticks continue at 155 SPM (45s burst + 235s cooldown) -> suppressed
+        for _ in 1...280 {
             let tick = TelemetryTick(
                 elapsedSeconds: TimeInterval(currentTick),
                 heartRateBPM: 145.0,
@@ -151,7 +151,7 @@ struct AdaptivePacingCadenceTests {
         }
         #expect(driftEvents.count == 1, "Cadence drift alert must be suppressed during 240s post-burst cooldown")
 
-        // 5. Next 5 ticks complete the 240s cooldown, then tick 261 fires second alert
+        // 5. Next 5 ticks complete the 240s cooldown, then tick 286 fires second alert
         for _ in 1...5 {
             let tick = TelemetryTick(
                 elapsedSeconds: TimeInterval(currentTick),
@@ -334,5 +334,88 @@ struct AdaptivePacingCadenceTests {
         #expect(lastDisplay?.targetCadenceFormatted == "168 SPM")
         #expect(lastDisplay?.filteredCadenceSPM == 168)
         #expect(lastDisplay?.filteredCadenceFormatted == "168 SPM")
+    }
+
+    @Test("Cadence drift alert: brief 1-3s nil pedometer gaps preserve drift accumulator and >3s gaps reset")
+    func testCadenceNilGapSmoothingPreservesDebounceAndTriggersMetronome() throws {
+        let plan = try #require(
+            SessionPlanCore.makePlan(
+                primer: nil,
+                mainRun: MainRunPlanInput(
+                    title: "Zone 2 Base",
+                    durationMinutes: 20,
+                    intensityZone: .zone2Base,
+                    targetCadenceSPM: 154
+                ),
+                profile: standardProfile
+            )
+        )
+        let indoorIntent = PacingSessionIntent(
+            targetPaceSecondsPerKm: 330,
+            intent: .easyAerobic,
+            subjectiveDistress: false,
+            validForDay: "2026-11-19",
+            readinessHint: WatchReadinessHint(daysSinceLastRun: 2, calibratedCadenceFloorSPM: 154, isClearedForQuality: true),
+            sessionPlan: plan
+        )
+        var core = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: indoorIntent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase)
+        )
+
+        // Settle 1..15 with nil pedometer samples for ticks 1..10 so 30s coverage stays < 0.80 when nil gap hits
+        for sec in 1...15 {
+            let cad: Double? = (sec <= 10) ? nil : 156.0
+            _ = core.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: cad))
+        }
+
+        // Accumulate 8s of lagging indoor cadence (146 SPM vs 154 floor)
+        for sec in 16...23 {
+            let res = core.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: 146.0))
+            #expect(!res.events.contains(where: { if case .cadenceDrift = $0 { return true }; return false }))
+        }
+        #expect(core.cadenceDriftContinuousSeconds == 8.0)
+
+        // Inject 3-second nil pedometer dropout (24..26): cadenceDriftContinuousSeconds MUST hold at 8.0
+        for sec in 24...26 {
+            _ = core.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: nil))
+        }
+        #expect(core.cadenceNilGapSeconds == 3.0)
+        #expect(core.cadenceDriftContinuousSeconds == 8.0)
+
+        // Resume lagging cadence 146 SPM (27..30 -> 4 more ticks = 12s total) -> triggers .cadenceDrift + metronome burst
+        var driftEvent: PacingEvent?
+        for sec in 27...30 {
+            let res = core.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: 146.0))
+            if let found = res.events.first(where: { if case .cadenceDrift = $0 { return true }; return false }) {
+                driftEvent = found
+            }
+        }
+        #expect(core.cadenceNilGapSeconds == 0.0)
+        #expect(driftEvent == .cadenceDrift(currentCadenceSPM: 146, targetCadenceSPM: 154, deltaSPM: 8))
+        #expect(core.metronomeRamp.activeCue?.mode == .cadenceMetronome)
+
+        // Also verify >3s dropout (4 consecutive nil resolved ticks) resets cadenceDriftContinuousSeconds to 0
+        var resetCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: indoorIntent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase)
+        )
+        for sec in 1...15 {
+            let cad: Double? = (sec <= 10) ? nil : 156.0
+            _ = resetCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: cad))
+        }
+        for sec in 16...23 {
+            _ = resetCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: 146.0))
+        }
+        #expect(resetCore.cadenceDriftContinuousSeconds == 8.0)
+        for sec in 24...27 {
+            _ = resetCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 138.0, speedMetersPerSecond: 3.0, cadenceSPM: nil))
+        }
+        #expect(resetCore.cadenceNilGapSeconds == 4.0)
+        #expect(resetCore.cadenceDriftContinuousSeconds == 0.0)
     }
 }

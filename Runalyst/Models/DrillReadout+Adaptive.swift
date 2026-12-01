@@ -1,12 +1,11 @@
 import Foundation
-import WorkoutKit
 import RunalystCore
 
 // MARK: - Readiness-Adaptive Prescription
 
 extension ActiveDrillReadoutItem {
-    /// Builds the readout, Apple Watch plan, and DTO from a single readiness-adapted `PreRunDrill`,
-    /// guaranteeing the half-sheet, the visual timeline, and the WorkoutKit session all agree.
+    /// Builds the readout and DTO from a single readiness-adapted `PreRunDrill`,
+    /// guaranteeing the half-sheet, visual timeline, and Watch session all agree.
     static func adaptive(
         dto standardDTO: DrillPrescriptionDTO,
         readiness: ReadinessAssessment,
@@ -57,7 +56,8 @@ extension ActiveDrillReadoutItem {
             targetCadence: adaptedDTO.targetCadence,
             previousCadence: adaptedDTO.previousCadence,
             customDuration: duration,
-            customCoachingTip: customCoachingTip
+            customCoachingTip: customCoachingTip,
+            isIndoor: isIndoor
         )
 
         if state != .productive {
@@ -84,7 +84,6 @@ extension ActiveDrillReadoutItem {
 
         return ActiveDrillReadoutItem(
             readout: readout,
-            plan: adaptedDrill.buildWorkoutPlan(),
             dto: adaptedDTO
         )
     }
@@ -124,21 +123,13 @@ extension ActiveDrillReadoutItem {
             targetCadence: dto.targetCadence,
             previousCadence: dto.previousCadence,
             customDuration: duration,
-            customCoachingTip: customCoachingTip ?? dto.purpose
+            customCoachingTip: customCoachingTip ?? dto.purpose,
+            isIndoor: isIndoor
         )
 
         if drill.readinessAdjustedIntervalSpec != nil {
             let adaptedPhases = drill.generatePhases()
-            let totalSeconds = adaptedPhases.map(\.durationSeconds).reduce(0, +)
-            let formattedTotal: String = {
-                let mins = totalSeconds / 60
-                let secs = totalSeconds % 60
-                if secs == 0 {
-                    return "\(mins) min"
-                } else {
-                    return "\(mins)m \(secs)s"
-                }
-            }()
+            let formattedTotal = drill.coreSchedule.formattedTotalDuration
             let standardDrill = PreRunDrill(
                 id: drillId,
                 previousCadence: dto.previousCadence,
@@ -154,7 +145,7 @@ extension ActiveDrillReadoutItem {
                 title: dto.title.isEmpty ? readout.title : dto.title,
                 subtitle: readout.subtitle.replacingOccurrences(of: "\(readout.durationMinutes) min", with: formattedTotal),
                 overview: readout.overview,
-                breakdown: DrillReadout.readinessBreakdown(phases: adaptedPhases, drillId: drillId),
+                breakdown: drill.coreSchedule.generateStructureBreakdownProse(),
                 coachingTip: readout.coachingTip,
                 phases: adaptedPhases,
                 durationMinutes: readout.durationMinutes,
@@ -172,7 +163,6 @@ extension ActiveDrillReadoutItem {
 
         return ActiveDrillReadoutItem(
             readout: readout,
-            plan: drill.buildWorkoutPlan(),
             dto: dto
         )
     }
@@ -205,22 +195,13 @@ extension DrillReadout {
         )
 
         if adaptedSpec != nil {
-            let totalSeconds = phases.map(\.durationSeconds).reduce(0, +)
-            let formattedTotal: String = {
-                let mins = totalSeconds / 60
-                let secs = totalSeconds % 60
-                if secs == 0 {
-                    return "\(mins) min"
-                } else {
-                    return "\(mins)m \(secs)s"
-                }
-            }()
+            let formattedTotal = adaptedDrill.coreSchedule.formattedTotalDuration
             copy = DrillReadout(
                 drillId: drillId,
                 title: title,
                 subtitle: subtitle.replacingOccurrences(of: "\(durationMinutes) min", with: formattedTotal),
                 overview: overview,
-                breakdown: Self.readinessBreakdown(phases: phases, drillId: drillId),
+                breakdown: adaptedDrill.coreSchedule.generateStructureBreakdownProse(),
                 coachingTip: coachingTip,
                 phases: phases,
                 durationMinutes: durationMinutes,
@@ -238,6 +219,79 @@ extension DrillReadout {
         return copy
     }
 
+    /// Recomputes phase timeline and prose breakdown from `DrillScheduleCore` for the active indoor/outdoor location.
+    func updatingLocation(isIndoor: Bool) -> DrillReadout {
+        let duration = DrillDuration.canonical(forRawMinutes: durationMinutes)
+        let drill = PreRunDrill(
+            id: drillId,
+            previousCadence: nil,
+            targetCadence: targetCadence,
+            duration: duration,
+            readinessState: readinessState,
+            isIndoor: isIndoor
+        )
+        let core = drill.coreSchedule
+        let newPhases = drill.generatePhases()
+        let newBreakdown = core.generateStructureBreakdownProse()
+        let updatedSubtitle: String = {
+            if core.totalDurationSeconds != durationMinutes * 60,
+               let dotRange = subtitle.range(of: " • ", options: .backwards) {
+                return String(subtitle[..<dotRange.upperBound]) + core.formattedTotalDuration
+            }
+            return subtitle
+        }()
+
+        guard isReadinessAdjusted else {
+            return DrillReadout(
+                drillId: drillId,
+                title: title,
+                subtitle: updatedSubtitle,
+                overview: overview,
+                breakdown: newBreakdown,
+                coachingTip: coachingTip,
+                phases: newPhases,
+                durationMinutes: durationMinutes,
+                targetCadence: targetCadence,
+                targetZone: targetZone,
+                readinessState: readinessState,
+                standardTargetCadence: standardTargetCadence,
+                standardWork: standardWork,
+                adaptedWork: adaptedWork,
+                standardRecovery: standardRecovery,
+                adaptedRecovery: adaptedRecovery,
+                readinessContext: readinessContext
+            )
+        }
+
+        let standardDrill = PreRunDrill(
+            id: drillId,
+            previousCadence: nil,
+            targetCadence: standardTargetCadence ?? targetCadence,
+            duration: duration,
+            readinessState: .productive,
+            isIndoor: isIndoor
+        )
+        return DrillReadout(
+            drillId: drillId,
+            title: title,
+            subtitle: updatedSubtitle,
+            overview: overview,
+            breakdown: newBreakdown,
+            coachingTip: coachingTip,
+            phases: newPhases,
+            durationMinutes: durationMinutes,
+            targetCadence: targetCadence,
+            targetZone: targetZone,
+            readinessState: readinessState,
+            standardTargetCadence: standardTargetCadence,
+            standardWork: standardDrill.defaultWorkString,
+            adaptedWork: drill.defaultWorkString,
+            standardRecovery: standardDrill.defaultRecoveryString,
+            adaptedRecovery: drill.defaultRecoveryString,
+            readinessContext: readinessContext
+        )
+    }
+
     /// Plain-English breakdown generated from the adapted phase geometry so text and timeline never diverge.
     static func readinessBreakdown(phases: [WorkoutPhase], drillId: PreRunDrillId) -> String {
         var sentences: [String] = []
@@ -245,6 +299,7 @@ extension DrillReadout {
             sentences.append("You’ll start with a \(DrillScheduleCore.adjectiveDuration(warmup.durationSeconds)) easy warm-up jog.")
         }
         let work = phases.filter { $0.kind == .work }
+        let ramp = phases.first(where: { $0.kind == .rampUp })
         let recovery = phases.first { if case .recovery = $0.kind { return true } else { return false } }
         if let firstWork = work.first {
             let label: String = {
@@ -255,7 +310,8 @@ extension DrillReadout {
                 default: return "intervals"
                 }
             }()
-            var sentence = "This is followed by \(work.count) sets of \(DrillScheduleCore.adjectiveDuration(firstWork.durationSeconds)) \(label)"
+            let rampPhrase = ramp.map { " (+\($0.durationSeconds)s belt ramp)" } ?? ""
+            var sentence = "This is followed by \(work.count) sets of \(DrillScheduleCore.adjectiveDuration(firstWork.durationSeconds)) \(label)\(rampPhrase)"
             if let recovery, case .recovery(let isWalk) = recovery.kind {
                 sentence += ", each paired with \(DrillScheduleCore.nounDuration(recovery.durationSeconds)) of \(isWalk ? "walk" : "easy jog") recovery"
             }

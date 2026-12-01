@@ -1,5 +1,4 @@
 import SwiftUI
-import WorkoutKit
 
 struct ProactiveCoachCard: View {
     var activePrimerId: PreRunDrillId
@@ -8,9 +7,6 @@ struct ProactiveCoachCard: View {
     var runRecords: [RunRecord]
     var isPrimerCompletedToday: Bool
     var onTogglePrimerCompleted: () -> Void
-
-    @AppStorage("lastWatchExportTimestamp") private var lastWatchExportTimestamp: Double = 0
-    @AppStorage("lastExportedDrillId") private var lastExportedDrillId: String = ""
 
     @State private var activeReadoutItem: ActiveDrillReadoutItem?
 
@@ -167,12 +163,7 @@ struct ProactiveCoachCard: View {
         .sheet(item: $activeReadoutItem) { item in
             DrillInterstitialReadoutView(
                 readout: item.readout,
-                workoutPlan: item.plan,
-                prescriptionDTO: item.dto,
-                onCommitToWatch: { _, dto in
-                    self.lastWatchExportTimestamp = Date().timeIntervalSince1970
-                    self.lastExportedDrillId = dto.preRunDrillId ?? ""
-                }
+                prescriptionDTO: item.dto
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)

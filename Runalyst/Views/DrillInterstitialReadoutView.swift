@@ -1,15 +1,13 @@
 import SwiftUI
-import WorkoutKit
 import RunalystCore
 
-/// An interstitial UX sheet bridging the static dashboard and an active WorkoutKit Apple Watch session.
+/// An interstitial UX sheet bridging the static dashboard and an active Runalyst session on Apple Watch.
 /// Presented as a half-sheet modal (.presentationDetents([.medium, .large])) to mentally prepare
-/// the runner before WorkoutKit takes over their wrist with haptics and timers.
+/// the runner before RunalystWatch takes over their wrist with haptics and timers.
 struct DrillInterstitialReadoutView: View {
     let readout: DrillReadout
-    let workoutPlan: WorkoutPlan
     let prescriptionDTO: DrillPrescriptionDTO
-    var onCommitToWatch: ((WorkoutPlan, DrillPrescriptionDTO) -> Void)?
+    var onCommitToWatch: ((DrillPrescriptionDTO) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("preferredWorkoutIsIndoor") private var preferredWorkoutIsIndoor: Bool = false
@@ -17,15 +15,19 @@ struct DrillInterstitialReadoutView: View {
     @State private var isScheduling = false
     @State private var scheduleSuccess = false
     @State private var scheduleError: String?
-    @State private var showSettingsAlert = false
     @State private var metronomeEngine = LiveCoachEngine()
     @State private var isMetronomePlaying = false
 
+    private var effectiveReadout: DrillReadout {
+        readout.updatingLocation(isIndoor: preferredWorkoutIsIndoor)
+    }
+
     private var midpointTargetSPM: Int? {
-        LiveMetronomeCore.midpointSPM(fromTargetString: readout.targetCadence)
+        LiveMetronomeCore.midpointSPM(fromTargetString: effectiveReadout.targetCadence)
     }
 
     var body: some View {
+        let activeReadout = effectiveReadout
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -33,26 +35,26 @@ struct DrillInterstitialReadoutView: View {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12)
-                                .fill(readout.drillId.iconColor.opacity(0.15))
+                                .fill(activeReadout.drillId.iconColor.opacity(0.15))
                                 .frame(width: 44, height: 44)
-                            Image(systemName: readout.drillId.iconName)
-                                .foregroundColor(readout.drillId.iconColor)
+                            Image(systemName: activeReadout.drillId.iconName)
+                                .foregroundColor(activeReadout.drillId.iconColor)
                                 .font(.title3.bold())
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(readout.title)
+                            Text(activeReadout.title)
                                 .font(.headline)
                                 .foregroundColor(.primary)
 
-                            Text(readout.subtitle)
+                            Text(activeReadout.subtitle)
                                 .font(.caption.bold())
                                 .foregroundColor(.secondary)
                         }
 
                         Spacer()
 
-                        if let target = readout.targetCadence {
+                        if let target = activeReadout.targetCadence {
                             if let spm = midpointTargetSPM {
                                 Button {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -86,7 +88,7 @@ struct DrillInterstitialReadoutView: View {
                                 .foregroundColor(.orange)
                                 .cornerRadius(8)
                             }
-                        } else if let zone = readout.targetZone {
+                        } else if let zone = activeReadout.targetZone {
                             HStack(spacing: 4) {
                                 Image(systemName: "heart.fill")
                                     .font(.caption2.bold())
@@ -126,9 +128,9 @@ struct DrillInterstitialReadoutView: View {
                                     .font(.caption2)
                                     .foregroundColor(.purple)
                                 Text(
-                                    readout.drillId == .hillBounds
-                                    ? "Schedules as an Indoor Run on Apple Watch. Set treadmill incline to 4–6% for hill bounds."
-                                    : "Schedules as an Indoor Run on Apple Watch (GPS off, wrist cadence & treadmill calibration active). Set 0.5–1.0% incline to match outdoor road effort."
+                                    activeReadout.drillId == .hillBounds
+                                    ? "Starts as an Indoor Run in Runalyst on Apple Watch. Set treadmill incline to 4–6% for hill bounds."
+                                    : "Starts as an Indoor Run in Runalyst on Apple Watch (GPS off, wrist cadence & treadmill calibration active). Set 0.5–1.0% incline to match outdoor road effort."
                                 )
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -194,7 +196,7 @@ struct DrillInterstitialReadoutView: View {
                                 .textCase(.uppercase)
                         }
 
-                        Text(readout.overview)
+                        Text(activeReadout.overview)
                             .font(.subheadline)
                             .foregroundColor(.primary)
                             .lineSpacing(3)
@@ -216,7 +218,7 @@ struct DrillInterstitialReadoutView: View {
                                 .textCase(.uppercase)
                         }
 
-                        Text(readout.breakdown)
+                        Text(activeReadout.breakdown)
                             .font(.subheadline)
                             .foregroundColor(.primary)
                             .lineSpacing(3)
@@ -225,11 +227,11 @@ struct DrillInterstitialReadoutView: View {
                             .background(Color(UIColor.secondarySystemGroupedBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                        WorkoutPhaseTimelineView(phases: readout.phases, showHeader: false)
+                        WorkoutPhaseTimelineView(phases: activeReadout.phases, showHeader: false)
                     }
 
                     // 3. Coaching Cue
-                    DrillCoachingCueBox(cue: readout.coachingTip)
+                    DrillCoachingCueBox(cue: activeReadout.coachingTip)
                 }
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
@@ -239,10 +241,10 @@ struct DrillInterstitialReadoutView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if let err = scheduleError, !showSettingsAlert {
+                    if let err = scheduleError {
                         Text(err)
                             .font(.caption)
-                            .foregroundColor(.red)
+                            .foregroundColor(.orange)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal)
                     }
@@ -254,17 +256,17 @@ struct DrillInterstitialReadoutView: View {
                             if isScheduling {
                                 ProgressView()
                                     .tint(.white)
-                                Text("Sending to Apple Watch...")
+                                Text("Starting on Apple Watch...")
                                     .font(.subheadline.bold())
                             } else if scheduleSuccess {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.headline)
-                                Text("Sent to Apple Watch!")
+                                Text("Started on Apple Watch!")
                                     .font(.subheadline.bold())
                             } else {
                                 Image(systemName: "applewatch")
                                     .font(.headline)
-                                Text("Send to Apple Watch")
+                                Text("Start on Apple Watch")
                                     .font(.subheadline.bold())
                             }
                         }
@@ -283,18 +285,8 @@ struct DrillInterstitialReadoutView: View {
                 .frame(maxWidth: .infinity)
                 .background(.ultraThinMaterial)
             }
-            .alert("WorkoutKit Permission Required", isPresented: $showSettingsAlert) {
-                Button("Open Settings") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Runalyst needs permission to schedule custom workouts to your Apple Watch. Please enable WorkoutKit permissions in the iOS Settings app.")
-            }
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(readout.title)
+            .navigationTitle(activeReadout.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -332,6 +324,7 @@ struct DrillInterstitialReadoutView: View {
 
     @ViewBuilder
     private var readinessCard: some View {
+        let activeReadout = effectiveReadout
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: readinessIcon)
@@ -342,7 +335,7 @@ struct DrillInterstitialReadoutView: View {
                     .foregroundColor(.secondary)
                     .textCase(.uppercase)
                 Spacer()
-                Text(readout.readinessState.displayName)
+                Text(activeReadout.readinessState.displayName)
                     .font(.caption2.bold())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -359,7 +352,7 @@ struct DrillInterstitialReadoutView: View {
             .onTapGesture { showingReadinessInfo = true }
 
             VStack(alignment: .leading, spacing: 8) {
-                if let target = readout.targetCadence {
+                if let target = activeReadout.targetCadence {
                     readinessRow(
                         icon: "target",
                         label: "Target",
@@ -367,18 +360,18 @@ struct DrillInterstitialReadoutView: View {
                         detail: targetDetailText
                     )
                 }
-                if let adapted = readout.adaptedWork, let standard = readout.standardWork, adapted != standard {
+                if let adapted = activeReadout.adaptedWork, let standard = activeReadout.standardWork, adapted != standard {
                     readinessRow(icon: "repeat", label: "Volume", value: adapted, detail: "Reduced from \(standard)")
                 }
-                if let adapted = readout.adaptedRecovery, let standard = readout.standardRecovery, adapted != standard {
+                if let adapted = activeReadout.adaptedRecovery, let standard = activeReadout.standardRecovery, adapted != standard {
                     readinessRow(icon: "moon.zzz", label: "Recovery", value: adapted, detail: "Extended from \(standard)")
                 }
-                if readout.totalDurationSeconds != (readout.durationMinutes * 60) {
+                if activeReadout.totalDurationSeconds != (activeReadout.durationMinutes * 60) {
                     readinessRow(
                         icon: "clock",
                         label: "Duration",
-                        value: readout.formattedDuration,
-                        detail: "Trimmed from \(readout.durationMinutes) min"
+                        value: activeReadout.formattedDuration,
+                        detail: "Trimmed from \(activeReadout.durationMinutes) min"
                     )
                 }
             }
@@ -462,40 +455,28 @@ struct DrillInterstitialReadoutView: View {
         Task {
             var dtoToSchedule = prescriptionDTO
             dtoToSchedule.isIndoor = preferredWorkoutIsIndoor
+            WorkoutBridge.recordDrillIntent(for: dtoToSchedule)
             await MainActor.run {
                 WatchCalibrationBridge.shared.publishDrillIntent(dto: dtoToSchedule)
             }
-            if #available(iOS 17.0, *) {
-                do {
-                    let bridge = WorkoutBridge()
-                    try await bridge.scheduleDrill(dto: dtoToSchedule)
-                    await WatchCalibrationBridge.shared.launchWatchWorkout(isIndoor: preferredWorkoutIsIndoor)
-                    await MainActor.run {
-                        self.isScheduling = false
-                        self.scheduleSuccess = true
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        self.onCommitToWatch?(self.workoutPlan, dtoToSchedule)
-                    }
-                    try? await Task.sleep(nanoseconds: 750_000_000)
-                    await MainActor.run {
-                        self.dismiss()
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.isScheduling = false
-                        self.scheduleError = error.localizedDescription
-                        let isDenied = error.localizedDescription.localizedCaseInsensitiveContains("denied")
-                        if isDenied {
-                            self.showSettingsAlert = true
-                        }
-                        UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    }
+            let result = await WatchCalibrationBridge.shared.launchWatchWorkout(isIndoor: preferredWorkoutIsIndoor)
+            await MainActor.run {
+                self.isScheduling = false
+                switch result {
+                case .launched:
+                    self.scheduleSuccess = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    self.onCommitToWatch?(dtoToSchedule)
+                case .failed:
+                    self.scheduleError = "Plan sent — open Runalyst on your Apple Watch to start."
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 }
-            } else {
+            }
+            if case .launched = result {
+                try? await Task.sleep(nanoseconds: 750_000_000)
                 await MainActor.run {
-                    self.isScheduling = false
-                    self.scheduleError = "WorkoutKit requires iOS 17.0 or newer."
+                    self.dismiss()
                 }
             }
         }

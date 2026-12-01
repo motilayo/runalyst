@@ -420,6 +420,8 @@ class HealthKitManager: ObservableObject {
             var hrCount = 0.0
             var totalOsc = 0.0
             var oscCount = 0.0
+            var totalPaceWeighted = 0.0
+            var paceWeightDuration = 0.0
 
             for chunk in windowChunks {
                 if chunk.meanHR > 0 {
@@ -430,9 +432,14 @@ class HealthKitManager: ObservableObject {
                     totalOsc += chunk.meanVerticalOscillation * chunk.durationSeconds
                     oscCount += chunk.durationSeconds
                 }
+                if chunk.meanPaceSecPerKm > 0 && chunk.durationSeconds > 0 {
+                    totalPaceWeighted += chunk.meanPaceSecPerKm * chunk.durationSeconds
+                    paceWeightDuration += chunk.durationSeconds
+                }
             }
 
-            let pace = totalDistance > 0 ? (totalDuration / (totalDistance / 1000.0)) : 0.0
+            let distanceDerivedPace = totalDistance > 0 ? (totalDuration / (totalDistance / 1000.0)) : 0.0
+            let pace = paceWeightDuration > 0 ? (totalPaceWeighted / paceWeightDuration) : distanceDerivedPace
             let cadence = totalDuration > 0 ? (totalSteps / (totalDuration / 60.0)) : 0.0
             let hr = hrCount > 0 ? (totalHR / hrCount) : 0.0
             let osc = oscCount > 0 ? (totalOsc / oscCount) : 0.0
@@ -491,8 +498,6 @@ class HealthKitManager: ObservableObject {
         let duration = workout.duration
         let distance = workout.totalDistance?.doubleValue(for: .meter()) ?? 0.0
 
-        let rawAvgPace = distance > 0 ? (duration / (distance / 1000.0)) : 0.0
-
         guard let hrType = HKObjectType.quantityType(forIdentifier: .heartRate),
               let stepType = HKObjectType.quantityType(forIdentifier: .stepCount),
               let oscType = HKObjectType.quantityType(forIdentifier: .runningVerticalOscillation) else {
@@ -541,6 +546,68 @@ class HealthKitManager: ObservableObject {
         }
 
         let rawBuckets = try await fetchBucketedSamples(for: workout)
+        var customWorkoutPlan: CustomWorkout?
+        #if canImport(WorkoutKit)
+        if #available(iOS 17.0, *) {
+            if let plan = try? await workout.workoutPlan {
+                if case .custom(let custom) = plan.workout {
+                    customWorkoutPlan = custom
+                }
+            }
+        }
+        #endif
+        let primerSegment = WorkoutBridge.extractPrimerSegmentMetadata(from: workout)
+        let mainRunSegment = WorkoutBridge.extractMainRunSegmentMetadata(from: workout)
+        let weather = WeatherProxyEngine.extractWeatherMetadata(from: workout)
+
+        return try await extractRunRecord(
+            fromPrebuiltBuckets: rawBuckets,
+            duration: duration,
+            distance: distance,
+            rawAvgHeartRate: rawAvgHeartRate,
+            rawAvgCadence: duration > 0 ? (totalSteps / (duration / 60.0)) : 0.0,
+            rawAvgOscillation: rawAvgOscillation,
+            rawAvgStride: rawAvgStride,
+            isIndoor: isIndoor,
+            isGymKitMachine: isGymKitMachine,
+            dataSource: dataSource,
+            workoutStartDate: workout.startDate,
+            workoutEndDate: workout.endDate,
+            hkWorkoutID: workout.uuid,
+            primerSegmentOverride: primerSegment,
+            mainRunSegmentOverride: mainRunSegment,
+            weatherOverride: weather,
+            customWorkoutPlan: customWorkoutPlan,
+            workout: workout,
+            engine: engine,
+            priorRuns: priorRuns
+        )
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    func extractRunRecord(
+        fromPrebuiltBuckets rawBuckets: [BucketData],
+        duration: TimeInterval,
+        distance: Double,
+        rawAvgHeartRate: Double,
+        rawAvgCadence: Double,
+        rawAvgOscillation: Double?,
+        rawAvgStride: Double?,
+        isIndoor: Bool,
+        isGymKitMachine: Bool = false,
+        dataSource: String,
+        workoutStartDate: Date,
+        workoutEndDate: Date,
+        hkWorkoutID: UUID,
+        primerSegmentOverride: WorkoutBridge.PrimerSegmentMetadata? = nil,
+        mainRunSegmentOverride: WorkoutBridge.MainRunSegmentMetadata? = nil,
+        weatherOverride: (temperatureCelsius: Double?, humidityPercent: Double?) = (nil, nil),
+        customWorkoutPlan: CustomWorkout? = nil,
+        workout: HKWorkout? = nil,
+        engine: FramboiseEngine,
+        priorRuns: [RunBaselineData] = []
+    ) async throws -> RunRecordDTO {
+        let rawAvgPace = distance > 0 ? (duration / (distance / 1000.0)) : 0.0
         // If indoor and uncalibrated wrist accelerometer, apply defensive pace smoothing
         let buckets = (isIndoor && !isGymKitMachine)
             ? await engine.applyIndoorWristPaceSmoothing(buckets: rawBuckets)
@@ -554,9 +621,6 @@ class HealthKitManager: ObservableObject {
             originalBucketCount: buckets.count,
             rawAvgStrideLength: rawAvgStride
         )
-
-        // Raw cadence is total moving steps over the entire elapsed time (including pauses)
-        let rawAvgCadence: Double = duration > 0 ? (totalSteps / (duration / 60.0)) : 0.0
 
         let overlappingWindows = generateOverlappingWindows(from: trimmed)
 
@@ -628,7 +692,7 @@ class HealthKitManager: ObservableObject {
         let currentHR = workingHR > 0 ? workingHR : rawAvgHeartRate
         let currentCadence = workingCadence > 0 ? workingCadence : rawAvgCadence
 
-        let targetDate = workout.startDate
+        let targetDate = workoutStartDate
         let thirtyDaysAgo = Calendar.current.date(byAdding: .day, value: -30, to: targetDate) ?? Date()
 
         // Filter prior runs to rolling 30-day window (every run counts)
@@ -647,41 +711,66 @@ class HealthKitManager: ObservableObject {
             }
         }()
 
-        var customWorkoutPlan: CustomWorkout?
-        #if canImport(WorkoutKit)
-        if #available(iOS 17.0, *) {
-            if let plan = try? await workout.workoutPlan {
-                if case .custom(let custom) = plan.workout {
-                    customWorkoutPlan = custom
-                }
-            }
-        }
-        #endif
+        let primerSegment = primerSegmentOverride ?? workout.flatMap { WorkoutBridge.extractPrimerSegmentMetadata(from: $0) }
+        let mainRunSegment = mainRunSegmentOverride ?? workout.flatMap { WorkoutBridge.extractMainRunSegmentMetadata(from: $0) }
+        let primerEndOffset = primerSegment?.endOffsetSeconds
+        let partitionedTrimmed: (primer: [BucketData], mainRun: [BucketData])? = {
+            guard let primerEndOffset else { return nil }
+            let split = TelemetrySliceCore.splitBuckets(
+                trimmed.map { $0.toTelemetryBucket() },
+                atOffsetSeconds: primerEndOffset,
+                workoutStart: workoutStartDate
+            )
+            return (
+                primer: split.primer.map(BucketData.init(from:)),
+                mainRun: split.mainRun.map(BucketData.init(from:))
+            )
+        }()
+        let hasMainRunRemainder = primerEndOffset.map { max(0.0, duration - $0) >= 300.0 } ?? false
 
-        // Multi-tiered drill recognition (WorkoutKit metadata, structural activities/laps, intent heuristic, autonomous pattern recognition)
-        let matchedDrillIntent = WorkoutBridge.matchDrill(
-            workout: workout,
-            durationSeconds: duration,
-            buckets: buckets,
-            baselineCadence: computedBaselineCadence.map(Int.init),
-            zone4Threshold: dynamicZone4Threshold,
-            zone2Threshold: dynamicZone2Threshold,
-            zone1Threshold: dynamicZone1Threshold,
-            customWorkout: customWorkoutPlan
-        )
+        // Multi-tiered drill recognition (Runalyst primer segment metadata, WorkoutKit metadata, structural activities/laps, intent heuristic, autonomous pattern recognition)
+        let matchedDrillIntent: ScheduledDrillIntent? = {
+            if let workout {
+                return WorkoutBridge.matchDrill(
+                    workout: workout,
+                    durationSeconds: duration,
+                    buckets: buckets,
+                    baselineCadence: computedBaselineCadence.map(Int.init),
+                    zone4Threshold: dynamicZone4Threshold,
+                    zone2Threshold: dynamicZone2Threshold,
+                    zone1Threshold: dynamicZone1Threshold,
+                    customWorkout: customWorkoutPlan
+                )
+            }
+            if let primerSegment,
+               let drillId = primerSegment.drillId,
+               !drillId.isAerobicContinuous {
+                return ScheduledDrillIntent(
+                    drillTitle: drillId.title,
+                    preRunDrillId: drillId.rawValue,
+                    scheduledDate: workoutStartDate,
+                    durationMinutes: max(1, Int(round(primerSegment.endOffsetSeconds / 60.0))),
+                    targetCadence: primerSegment.targetCadence
+                )
+            }
+            return nil
+        }()
 
         let classification: String
         var classificationResult: ClassificationResult?
         let modelManager = ModelManager()
 
-        // Check for scheduled continuous aerobic sessions from WorkoutKit / CustomWorkout
+        // Check for scheduled continuous aerobic sessions from WorkoutKit / CustomWorkout / mainRun segment
         let explicitContinuousAerobic: PreRunDrillId? = {
+            if let mainDrill = mainRunSegment?.drillId, mainDrill.isAerobicContinuous {
+                return mainDrill
+            }
             #if canImport(WorkoutKit)
             if let custom = customWorkoutPlan, let name = custom.displayName, let resolved = PreRunDrillId.resolve(from: name), resolved.isAerobicContinuous {
                 return resolved
             }
             #endif
-            if let meta = workout.metadata {
+            if let meta = workout?.metadata {
                 for str in WorkoutBridge.extractAllStrings(from: meta) {
                     if let resolved = PreRunDrillId.resolve(from: str), resolved.isAerobicContinuous {
                         return resolved
@@ -691,7 +780,61 @@ class HealthKitManager: ObservableObject {
             return nil
         }()
 
-        if let matchedDrill = matchedDrillIntent {
+        // When this workout is a combined session (primer + main run remainder), classify the workout from the main-run slice
+        // rather than letting the short pre-run primer overwrite the main aerobic/quality classification.
+        let mainBucketsForClassification = (hasMainRunRemainder ? partitionedTrimmed?.mainRun : nil) ?? []
+        let shouldClassifyMainSlice = hasMainRunRemainder && !mainBucketsForClassification.isEmpty
+        let classWindows: [BucketData]
+        let classCV: Double
+        let classSlope: Double
+        let classCadenceCV: Double
+        let classHRCV: Double
+        let classCadenceSlope: Double
+        let classZone4: Double
+        let classPace: Double
+        let classHR: Double
+        let classCadence: Double
+        let classDurationSeconds: Double
+
+        if shouldClassifyMainSlice {
+            let mainDurationSec = max(0.0, duration - (primerEndOffset ?? 0.0))
+            let mainWorking = await engine.calculateWorkingAverages(
+                trimmed: mainBucketsForClassification,
+                rawWorkoutDuration: mainDurationSec,
+                rawWorkoutDistance: nil,
+                originalBucketCount: nil,
+                rawAvgStrideLength: nil
+            )
+            let mainWin = generateOverlappingWindows(from: mainBucketsForClassification)
+            let mPaces = mainWin.map(\.meanPaceSecPerKm)
+            let mHRs = mainWin.map(\.meanHR)
+            let mCads = mainWin.map(\.meanCadence)
+            classWindows = mainWin
+            classCV = await engine.calculatePaceCV(bucketPaces: mPaces)
+            classSlope = await engine.calculatePaceSlope(bucketPaces: mPaces)
+            classCadenceCV = await engine.calculateCadenceCV(bucketCadences: mCads)
+            classHRCV = await engine.calculateHRCV(bucketHRs: mHRs)
+            classCadenceSlope = await engine.calculateCadenceSlope(bucketCadences: mCads)
+            classZone4 = await engine.calculatePercentZone4(bucketHRs: mHRs, maxHR: engineMaxHR)
+            classPace = mainWorking.workingPace > 0 ? mainWorking.workingPace : currentPace
+            classHR = mainWorking.workingHR > 0 ? mainWorking.workingHR : currentHR
+            classCadence = mainWorking.workingCadence > 0 ? mainWorking.workingCadence : currentCadence
+            classDurationSeconds = mainDurationSec
+        } else {
+            classWindows = overlappingWindows
+            classCV = cv
+            classSlope = slope
+            classCadenceCV = cadenceCV
+            classHRCV = hrCV
+            classCadenceSlope = cadenceSlope
+            classZone4 = zone4
+            classPace = currentPace
+            classHR = currentHR
+            classCadence = currentCadence
+            classDurationSeconds = hasMainRunRemainder ? max(0.0, duration - (primerEndOffset ?? 0.0)) : duration
+        }
+
+        if let matchedDrill = matchedDrillIntent, !hasMainRunRemainder {
             let matchedClass = PreRunDrillId.correspondingClassification(for: matchedDrill.drillTitle)
                 ?? PreRunDrillId.correspondingClassification(for: matchedDrill.preRunDrillId ?? "")
                 ?? "Intervals"
@@ -700,16 +843,18 @@ class HealthKitManager: ObservableObject {
                 targetClass: matchedClass,
                 confidence: 1.0,
                 probabilities: [matchedClass: 1.0],
+                provenance: .deterministic,
                 isReviewRequired: false,
                 needsInclineReview: false
             )
-        } else if let continuousWorkout = explicitContinuousAerobic, zone4 <= 0.20 && cv < 0.10 && duration < 4080 {
+        } else if let continuousWorkout = explicitContinuousAerobic, classZone4 <= 0.20 && classCV < 0.10 && classDurationSeconds < 4080 {
             let matchedClass = continuousWorkout.correspondingClassification
             classification = matchedClass
             classificationResult = ClassificationResult(
                 targetClass: matchedClass,
                 confidence: 1.0,
                 probabilities: [matchedClass: 1.0],
+                provenance: .deterministic,
                 isReviewRequired: false,
                 needsInclineReview: false
             )
@@ -748,35 +893,35 @@ class HealthKitManager: ObservableObject {
             }
 
             let result = await modelManager.predictRunTypeResult(
-                buckets: overlappingWindows,
-                paceDelta: currentPace - baselinePace,
-                hrDelta: currentHR - baselineHR,
-                percentZone4: zone4,
-                cadenceDelta: currentCadence - baselineCadence,
+                buckets: classWindows,
+                paceDelta: classPace - baselinePace,
+                hrDelta: classHR - baselineHR,
+                percentZone4: classZone4,
+                cadenceDelta: classCadence - baselineCadence,
                 verticalOscillation: validWorkingOsc ?? 9.5,
                 runnerStage: calculatedStage,
-                cv: cv,
-                slope: slope,
-                durationMinutes: duration / 60.0,
-                cadenceCV: cadenceCV,
-                hrCV: hrCV,
-                cadenceSlope: cadenceSlope,
+                cv: classCV,
+                slope: classSlope,
+                durationMinutes: classDurationSeconds / 60.0,
+                cadenceCV: classCadenceCV,
+                hrCV: classHRCV,
+                cadenceSlope: classCadenceSlope,
                 isIndoor: isIndoor,
                 isGymKit: isGymKitMachine,
-                rawAverageHR: currentHR
+                rawAverageHR: classHR
             )
             classificationResult = result
             classification = result.targetClass
         } else {
             let framboise = FramboiseEngine()
             let fallbackClass = await framboise.classifyRun(
-                buckets: overlappingWindows,
-                cv: cv,
-                slope: slope,
-                zone4: zone4,
-                durationMinutes: duration / 60.0,
-                cadenceCV: cadenceCV,
-                averageHR: currentHR,
+                buckets: classWindows,
+                cv: classCV,
+                slope: classSlope,
+                zone4: classZone4,
+                durationMinutes: classDurationSeconds / 60.0,
+                cadenceCV: classCadenceCV,
+                averageHR: classHR,
                 isIndoor: isIndoor
             )
             classification = fallbackClass
@@ -788,9 +933,31 @@ class HealthKitManager: ObservableObject {
                 needsInclineReview: false
             )
         }
-        var tags = await engine.generateFramboiseTags(cv: cv, slope: slope, deadStopsCount: buckets.count - trimmed.count, buckets: trimmed, isIndoor: isIndoor)
+        let tagDeadStopsCount: Int = {
+            guard shouldClassifyMainSlice, let primerEndOffset else {
+                return buckets.count - trimmed.count
+            }
+            let rawMainCount = TelemetrySliceCore.sliceBuckets(
+                buckets.map { $0.toTelemetryBucket() },
+                startSeconds: primerEndOffset,
+                endSeconds: nil,
+                workoutStart: workoutStartDate
+            ).count
+            return max(0, rawMainCount - mainBucketsForClassification.count)
+        }()
+        let tagSourceBuckets = shouldClassifyMainSlice ? mainBucketsForClassification : trimmed
+        var tags = await engine.generateFramboiseTags(
+            cv: classCV,
+            slope: classSlope,
+            deadStopsCount: tagDeadStopsCount,
+            buckets: tagSourceBuckets,
+            isIndoor: isIndoor
+        )
+        let effectiveIsIndoor = (matchedDrillIntent?.isIndoor == true) ? true : isIndoor
         if let matchedDrill = matchedDrillIntent {
-            WorkoutBridge.markIntentMatched(workoutID: workout.uuid, drillTitle: matchedDrill.drillTitle, workoutDate: workout.startDate)
+            if workout != nil {
+                WorkoutBridge.markIntentMatched(workoutID: hkWorkoutID, drillTitle: matchedDrill.drillTitle, workoutDate: workoutStartDate)
+            }
 
             if !tags.contains("prescribedDrill") {
                 tags.append("prescribedDrill")
@@ -814,7 +981,7 @@ class HealthKitManager: ObservableObject {
                 }
             }
 
-            // Interval-by-interval drill evaluation
+            // Interval-by-interval drill evaluation (sliced to [0, primerEndOffset] when combined)
             let drillId = PreRunDrillId(rawValue: matchedDrill.preRunDrillId ?? "")
                 ?? PreRunDrillId.allCases.first(where: { $0.title == matchedDrill.drillTitle })
             if let drillId = drillId {
@@ -827,7 +994,10 @@ class HealthKitManager: ObservableObject {
                     baselineCadence: thirtyDayCadence,
                     workoutDuration: duration,
                     oscDelta: oscDelta,
-                    targetCadenceOverride: matchedDrill.targetCadence
+                    targetCadenceOverride: matchedDrill.targetCadence,
+                    primerSegmentEndOffsetSeconds: primerEndOffset,
+                    workoutStartDate: workoutStartDate,
+                    isIndoor: effectiveIsIndoor
                 )
                 tags.removeAll {
                     $0.hasPrefix("drillIntervals:") ||
@@ -840,22 +1010,58 @@ class HealthKitManager: ObservableObject {
                     tags.append(tag)
                 }
             }
+        } else if let rawDrillId = primerSegment?.rawDrillId,
+                  !rawDrillId.isEmpty,
+                  primerSegment?.drillId?.isAerobicContinuous != true {
+            if !tags.contains(rawDrillId) {
+                tags.append(rawDrillId)
+            }
+            let drillTag = "drill:\(rawDrillId)"
+            if !tags.contains(drillTag) {
+                tags.append(drillTag)
+            }
         }
-
-        let effectiveIsIndoor = (matchedDrillIntent?.isIndoor == true) ? true : isIndoor
 
         // Build and persist RunSignature for Workout Rhythm and RAG Analyst Chat
         let phaseSegments: [PhaseSegment]
-        if let nativeSegments = generatePhaseSegmentsFromActivities(workout: workout, buckets: trimmed) {
+        if let workout, let nativeSegments = generatePhaseSegmentsFromActivities(workout: workout, buckets: trimmed) {
             phaseSegments = nativeSegments
+        } else if let primerEndOffset,
+                  let partitionedTrimmed,
+                  partitionedTrimmed.primer.count >= 4,
+                  partitionedTrimmed.mainRun.count >= 4 {
+            let primerPhases = await engine.generatePhaseSegments(
+                from: partitionedTrimmed.primer,
+                cadenceFloor: 150.0,
+                workoutStartDate: workoutStartDate
+            )
+            let mainPhases = await engine.generatePhaseSegments(
+                from: partitionedTrimmed.mainRun,
+                cadenceFloor: 150.0,
+                workoutStartDate: workoutStartDate
+            )
+            let combinedPhases = primerPhases + mainPhases
+            if !combinedPhases.isEmpty {
+                phaseSegments = combinedPhases
+            } else {
+                phaseSegments = await engine.generatePhaseSegments(
+                    from: trimmed,
+                    cadenceFloor: 150.0,
+                    workoutStartDate: workoutStartDate
+                )
+            }
         } else {
-            phaseSegments = await engine.generatePhaseSegments(from: trimmed, cadenceFloor: 150.0)
+            phaseSegments = await engine.generatePhaseSegments(
+                from: trimmed,
+                cadenceFloor: 150.0,
+                workoutStartDate: workoutStartDate
+            )
         }
         let splits = await engine.calculateSplits(from: trimmed)
-        let anomalies: [String] = (cv > 0.12 ? ["High Pace Variability"] : []) + (hrCV > 0.10 ? ["High Cardiac Strain"] : [])
+        let anomalies: [String] = (classCV > 0.12 ? ["High Pace Variability"] : []) + (classHRCV > 0.10 ? ["High Cardiac Strain"] : [])
         let calProfile = AthleteCalibrationCore.makeProfile(
             buckets: trimmed.map { $0.toTelemetryBucket() },
-            windowEnd: workout.endDate
+            windowEnd: workoutEndDate
         )
         let signature = RunSignature(
             classification: classification,
@@ -872,11 +1078,11 @@ class HealthKitManager: ObservableObject {
         )
         let signatureData = try? JSONEncoder().encode(signature)
         let probData = classificationResult.flatMap { try? JSONEncoder().encode($0.probabilities) }
-        let weather = WeatherProxyEngine.extractWeatherMetadata(from: workout)
+        let weather = weatherOverride
 
         return RunRecordDTO(
-            hkWorkoutID: workout.uuid,
-            date: workout.startDate,
+            hkWorkoutID: hkWorkoutID,
+            date: workoutStartDate,
             totalDistanceMeters: distance,
             duration: duration,
             rawAvgPace: rawAvgPace,
@@ -906,7 +1112,8 @@ class HealthKitManager: ObservableObject {
             runSignatureData: signatureData,
             ambientTemperatureCelsius: weather.temperatureCelsius,
             ambientHumidity: weather.humidityPercent,
-            classificationProvenanceRaw: classificationResult?.provenance.rawValue
+            classificationProvenanceRaw: classificationResult?.provenance.rawValue,
+            primerSegmentEndOffsetSeconds: primerEndOffset
         )
     }
 
@@ -1087,7 +1294,9 @@ class HealthKitManager: ObservableObject {
         let correctionDescriptor = FetchDescriptor<TrainingCorrection>(
             predicate: #Predicate { $0.runRecordID == targetRecordID }
         )
-        let hasManualCorrection = (try? context.fetch(correctionDescriptor))?.isEmpty == false
+        let hasManualCorrection = (try? context.fetch(correctionDescriptor))?.contains(where: {
+            $0.originalLabel != "Prescribed Drill"
+        }) == true
 
         // 4. Update RunRecord in-place
         let isUserConfirmed = hasManualCorrection || record.classificationProvenance == .userConfirmed || record.framboiseTags.contains("userConfirmedClassification")
@@ -1140,7 +1349,8 @@ class HealthKitManager: ObservableObject {
         record.ambientTemperatureCelsius = dto.ambientTemperatureCelsius
         record.ambientHumidity = dto.ambientHumidity
 
-        // Preserve user drill & environment intent tags
+        // Preserve user drill & environment intent tags and persisted primer segment boundary
+        // (`record.primerSegmentEndOffsetSeconds` is set once at ingestion and must remain unchanged across refreshes).
         var mergedTags = dto.framboiseTags
         for preservedTag in ["userLinkedDrill", "userUnlinkedDrill", "userSetIndoor", "userSetOutdoor"] {
             if record.framboiseTags.contains(preservedTag) && !mergedTags.contains(preservedTag) {

@@ -1,8 +1,11 @@
 import AVFoundation
 import Foundation
+import OSLog
 import RunalystCore
 import WatchConnectivity
 import WatchKit
+
+private let logger = Logger(subsystem: "com.runalyst.app", category: "FeedbackDispatcher")
 
 // MARK: - Feedback Dispatcher
 
@@ -20,7 +23,11 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private let speechSynthesizer = AVSpeechSynthesizer()
-    private var activeUtteranceID: ObjectIdentifier?
+    private var pendingUtterances: [UUID: AVSpeechUtterance] = [:]
+    private var utteranceIDsByObjectID: [ObjectIdentifier: UUID] = [:]
+    private var deactivationTask: Task<Void, Never>?
+    private var speechGeneration: UInt64 = 0
+    private var isAudioSessionActivated: Bool = false
     private var lastHapticTime: TimeInterval = 0.0
     private let minHapticInterval: TimeInterval = 1.5
     private var tickerTask: Task<Void, Never>?
@@ -101,11 +108,22 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
     /// Resets all feedback state, cancelling audio and active tactile loops.
     public func reset() {
         stopTactileTicker()
+        speechGeneration &+= 1
+        deactivationTask?.cancel()
+        deactivationTask = nil
+
+        let hadActiveAudioSession = isAudioSessionActivated || !pendingUtterances.isEmpty
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
-        activeUtteranceID = nil
+        pendingUtterances.removeAll()
+        utteranceIDsByObjectID.removeAll()
+        lastHapticTime = 0.0
         latestAccentToken = .neutral
+
+        if hadActiveAudioSession {
+            scheduleAudioSessionDeactivation()
+        }
     }
 
     // MARK: - Discrete Event Dispatching
@@ -120,23 +138,46 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
         for event in events {
             let spec = event.feedbackSpec(useMetricSystem: useMetric)
             self.latestAccentToken = spec.accentToken
-            playHaptic(spec.haptic)
+            logger.debug("dispatchDiscreteEvents: event=\(String(describing: event)), haptic=\(String(describing: spec.haptic)), voiceCueText=\(spec.voiceCueText ?? "nil"), voiceCuesEnabled=\(voiceCuesEnabled)")
+            let bypassThrottle = !Self.isThrottleableDriftEvent(event)
+            playHaptic(spec.haptic, bypassThrottle: bypassThrottle)
 
             if voiceCuesEnabled,
                let cueText = spec.voiceCueText,
                !cueText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 playVoiceCue(cueText)
+            } else if !voiceCuesEnabled {
+                logger.debug("playVoiceCue decision: skipped because voiceCuesEnabled=false")
+            } else {
+                logger.debug("playVoiceCue decision: skipped because voiceCueText is empty")
             }
+        }
+    }
+
+    private static func isThrottleableDriftEvent(_ event: PacingEvent) -> Bool {
+        switch event {
+        case .paceDrift, .cadenceDrift:
+            return true
+        default:
+            return false
         }
     }
 
     // MARK: - Discrete Haptics
 
-    private func playHaptic(_ semantic: PacingHapticSemantic) {
-        guard semantic != .none else { return }
+    private func playHaptic(_ semantic: PacingHapticSemantic, bypassThrottle: Bool = false) {
+        guard semantic != .none else {
+            logger.debug("playHaptic decision: skipped (.none)")
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastHapticTime >= minHapticInterval else { return }
+        let elapsedSinceLast = now - lastHapticTime
+        if !bypassThrottle && elapsedSinceLast < minHapticInterval {
+            logger.debug("playHaptic decision: throttled semantic=\(String(describing: semantic)) (interval=\(elapsedSinceLast) < \(self.minHapticInterval))")
+            return
+        }
         lastHapticTime = now
+        logger.debug("playHaptic decision: playing semantic=\(String(describing: semantic))")
 
         switch semantic {
         case .none:
@@ -268,14 +309,9 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
         let localizedText = String(localized: String.LocalizationValue(text))
         let languageCode = Locale.current.language.languageCode?.identifier ?? "en-US"
 
-        let audioSession = AVAudioSession.sharedInstance()
-        try? audioSession.setCategory(
-            .playback,
-            mode: .spokenAudio,
-            options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
-        )
-
-        let hasBluetoothHeadphoneRoute = audioSession.currentRoute.outputs.contains {
+        // Read route state only; never configure or activate Watch AVAudioSession before checking relay target.
+        let outputPorts = AVAudioSession.sharedInstance().currentRoute.outputs
+        let hasBluetoothHeadphoneRoute = outputPorts.contains {
             [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones].contains($0.portType)
         }
 
@@ -287,6 +323,9 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
             watchHasBluetoothHeadphoneRoute: hasBluetoothHeadphoneRoute,
             isCompanionReachable: isCompanionReachable
         )
+        logger.debug(
+            "playVoiceCue decision: text='\(localizedText)', target=\(String(describing: target)), bluetoothHeadphones=\(hasBluetoothHeadphoneRoute), outputPorts=\(outputPorts.map(\.portName).joined(separator: ", ")), companionReachable=\(isCompanionReachable)"
+        )
 
         switch target {
         case .companionRelayWithLocalFallback:
@@ -296,6 +335,7 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
                 language: languageCode
             ) { [weak self] in
                 Task { @MainActor in
+                    logger.debug("playVoiceCue decision: relay fallback triggered; speaking locally")
                     self?.speakLocally(localizedText, language: languageCode)
                 }
             }
@@ -325,24 +365,47 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func speakLocally(_ localizedText: String, language languageCode: String) {
+        deactivationTask?.cancel()
+        deactivationTask = nil
+        let capturedGeneration = speechGeneration
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await Self.setAudioSessionActive(true)
+                self.isAudioSessionActivated = true
+                logger.debug("speakLocally: setAudioSessionActive(true) succeeded")
             } catch {
-                // Audio session setup failed; safely proceed without crash
+                logger.error("speakLocally: setAudioSessionActive(true) failed: \(error.localizedDescription)")
             }
+
+            guard capturedGeneration == self.speechGeneration else {
+                logger.debug("speakLocally: aborting utterance because dispatcher was reset during activation")
+                if self.isAudioSessionActivated && self.pendingUtterances.isEmpty {
+                    self.scheduleAudioSessionDeactivation()
+                }
+                return
+            }
+
+            self.deactivationTask?.cancel()
+            self.deactivationTask = nil
 
             let utterance = AVSpeechUtterance(string: localizedText)
             utterance.voice = AVSpeechSynthesisVoice(language: languageCode)
 
-            self.activeUtteranceID = ObjectIdentifier(utterance)
+            let utteranceID = UUID()
+            let objectID = ObjectIdentifier(utterance)
+            self.pendingUtterances[utteranceID] = utterance
+            self.utteranceIDsByObjectID[objectID] = utteranceID
 
             if self.speechSynthesizer.isSpeaking {
                 self.speechSynthesizer.stopSpeaking(at: .immediate)
             }
 
             self.speechSynthesizer.speak(utterance)
+            logger.debug(
+                "speakLocally: speaking utterance '\(localizedText)' (id=\(utteranceID.uuidString), pending=\(self.pendingUtterances.count))"
+            )
         }
     }
 
@@ -357,27 +420,94 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
                 do {
                     let audioSession = AVAudioSession.sharedInstance()
                     if active {
-                        try audioSession.setCategory(
-                            .playback,
-                            mode: .spokenAudio,
-                            options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
-                        )
+                        do {
+                            try audioSession.setCategory(
+                                .playback,
+                                mode: .spokenAudio,
+                                options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
+                            )
+                            logger.debug("AVAudioSession setCategory succeeded in setAudioSessionActive")
+                        } catch {
+                            logger.error("AVAudioSession setCategory failed in setAudioSessionActive: \(error.localizedDescription)")
+                            throw error
+                        }
                     }
                     try audioSession.setActive(active, options: options)
+                    logger.debug("AVAudioSession setActive(\(active)) succeeded")
                     continuation.resume()
                 } catch {
+                    logger.error("AVAudioSession setActive(\(active)) failed: \(error.localizedDescription)")
                     continuation.resume(throwing: error)
                 }
             }
         }
     }
 
-    private func handleSpeechCompletion(for utteranceID: ObjectIdentifier) {
-        guard activeUtteranceID == utteranceID else { return }
-        activeUtteranceID = nil
-        Task {
-            try? await Self.setAudioSessionActive(false, options: .notifyOthersOnDeactivation)
+    private func handleSpeechCompletion(for objectID: ObjectIdentifier) {
+        guard let utteranceID = utteranceIDsByObjectID.removeValue(forKey: objectID) else {
+            logger.debug("handleSpeechCompletion: ignoring unknown or already-completed utterance")
+            return
         }
+        pendingUtterances.removeValue(forKey: utteranceID)
+        logger.debug(
+            "handleSpeechCompletion: completed id=\(utteranceID.uuidString), remainingPending=\(self.pendingUtterances.count)"
+        )
+
+        guard pendingUtterances.isEmpty else {
+            return
+        }
+        scheduleAudioSessionDeactivation()
+    }
+
+    private func scheduleAudioSessionDeactivation() {
+        deactivationTask?.cancel()
+        deactivationTask = Task { @MainActor [weak self] in
+            await self?.deactivateAudioSession()
+        }
+    }
+
+    private func deactivateAudioSession() async {
+        let maxRetries = 3
+        let backoffNanoseconds: UInt64 = 150_000_000
+
+        for attempt in 0...maxRetries {
+            guard !Task.isCancelled, pendingUtterances.isEmpty else {
+                return
+            }
+
+            do {
+                try await Self.setAudioSessionActive(false, options: .notifyOthersOnDeactivation)
+                guard !Task.isCancelled else { return }
+                isAudioSessionActivated = false
+                deactivationTask = nil
+                logger.debug("deactivateAudioSession: setAudioSessionActive(false) succeeded on attempt \(attempt)")
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                let isBusy = Self.isAudioSessionBusyError(error)
+                if attempt < maxRetries && isBusy {
+                    logger.warning(
+                        "deactivateAudioSession: AVAudioSession busy on attempt \(attempt); retrying in 150ms: \(error.localizedDescription)"
+                    )
+                    do {
+                        try await Task.sleep(nanoseconds: backoffNanoseconds)
+                    } catch {
+                        return
+                    }
+                } else {
+                    logger.error(
+                        "deactivateAudioSession: setAudioSessionActive(false) failed on attempt \(attempt) (isBusy=\(isBusy)): \(error.localizedDescription)"
+                    )
+                    deactivationTask = nil
+                    return
+                }
+            }
+        }
+    }
+
+    nonisolated private static func isAudioSessionBusyError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.code == AVAudioSession.ErrorCode.isBusy.rawValue
     }
 
     // MARK: - AVSpeechSynthesizerDelegate
@@ -386,9 +516,10 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance
     ) {
-        let utteranceID = ObjectIdentifier(utterance)
+        let objectID = ObjectIdentifier(utterance)
+        logger.debug("speechSynthesizer didFinish utterance -> handleSpeechCompletion")
         Task { @MainActor [weak self] in
-            self?.handleSpeechCompletion(for: utteranceID)
+            self?.handleSpeechCompletion(for: objectID)
         }
     }
 
@@ -396,9 +527,10 @@ public final class FeedbackDispatcher: NSObject, AVSpeechSynthesizerDelegate {
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance
     ) {
-        let utteranceID = ObjectIdentifier(utterance)
+        let objectID = ObjectIdentifier(utterance)
+        logger.debug("speechSynthesizer didCancel utterance -> handleSpeechCompletion")
         Task { @MainActor [weak self] in
-            self?.handleSpeechCompletion(for: utteranceID)
+            self?.handleSpeechCompletion(for: objectID)
         }
     }
 }

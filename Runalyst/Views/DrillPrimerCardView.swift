@@ -1,6 +1,5 @@
 import SwiftData
 import SwiftUI
-import WorkoutKit
 
 /// Metric cell payload for workout cards.
 struct DrillCardMetric: Identifiable, Sendable {
@@ -59,7 +58,7 @@ struct DrillPrimerCardView: View {
     let config: DrillCardConfig
     let baselineCadence: Int?
     var onPreview: (() -> Void)?
-    var onStart: ((WorkoutPlan, DrillPrescriptionDTO) -> Void)?
+    var onStart: ((DrillPrescriptionDTO) -> Void)?
 
     @State private var selectedDuration: DrillDuration
     @AppStorage("drillHapticFeedbackMode") private var selectedHapticModeRaw: String = HapticFeedbackMode.on.rawValue
@@ -70,7 +69,7 @@ struct DrillPrimerCardView: View {
         config: DrillCardConfig,
         baselineCadence: Int? = nil,
         onPreview: (() -> Void)? = nil,
-        onStart: ((WorkoutPlan, DrillPrescriptionDTO) -> Void)? = nil
+        onStart: ((DrillPrescriptionDTO) -> Void)? = nil
     ) {
         self.drillId = drillId
         self.config = config
@@ -86,7 +85,7 @@ struct DrillPrimerCardView: View {
         customTarget: String? = nil,
         readinessState: ReadinessState = .productive,
         baselineCadence: Int? = nil,
-        onStart: ((WorkoutPlan, DrillPrescriptionDTO) -> Void)? = nil
+        onStart: ((DrillPrescriptionDTO) -> Void)? = nil
     ) {
         self.drillId = drillId
         self.config = DrillCardConfig(
@@ -390,16 +389,6 @@ struct DrillPrimerCardView: View {
 
     private func startDrill(title: String, purpose: String, targetCadence: String?) {
         let state = config.readinessState
-        let drill = PreRunDrill(
-            id: drillId,
-            previousCadence: baselineCadence,
-            targetCadence: targetCadence,
-            duration: effectiveDuration,
-            hapticMode: selectedHapticMode,
-            readinessState: state,
-            isIndoor: preferredWorkoutIsIndoor
-        )
-        let plan = drill.buildWorkoutPlan()
         let dto = DrillPrescriptionDTO(
             title: title,
             preRunDrillId: drillId.rawValue,
@@ -411,6 +400,6 @@ struct DrillPrimerCardView: View {
             readinessState: state == .productive ? nil : state.rawValue,
             isIndoor: preferredWorkoutIsIndoor
         )
-        onStart?(plan, dto)
+        onStart?(dto)
     }
 }

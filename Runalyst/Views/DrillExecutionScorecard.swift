@@ -34,6 +34,7 @@ struct DrillExecutionScorecard: View {
         let isDualTarget = calc.isDualTarget
         let drillObj = calc.drillObj
         let intervalSummary = calc.intervalSummary
+        let effectivePercentZone4 = calc.effectivePercentZone4
 
         return VStack(spacing: 14) {
             // Header: Icon + Title/Subtitle + Capsule Badge
@@ -176,7 +177,7 @@ struct DrillExecutionScorecard: View {
                     }
 
                     if isDualTarget {
-                        let thresholdTier = AerobicStrainEvaluation.evaluateThresholdGoalTier(percentZone4: runRecord.percentZone4)
+                        let thresholdTier = AerobicStrainEvaluation.evaluateThresholdGoalTier(percentZone4: effectivePercentZone4)
                         HStack(spacing: 10) {
                             metricTile(
                                 label: "THRESHOLD GOAL",
@@ -185,7 +186,7 @@ struct DrillExecutionScorecard: View {
                             )
                             metricTile(
                                 label: "ZONE 4 TIME",
-                                value: String(format: "%.0f%%", runRecord.percentZone4 * 100),
+                                value: String(format: "%.0f%%", effectivePercentZone4 * 100),
                                 valueColor: thresholdTier == "met" ? .green : (thresholdTier == "partial" ? .orange : .red)
                             )
                         }
@@ -207,7 +208,7 @@ struct DrillExecutionScorecard: View {
                         )
                     }
 
-                    let thresholdTier = AerobicStrainEvaluation.evaluateThresholdGoalTier(percentZone4: runRecord.percentZone4)
+                    let thresholdTier = AerobicStrainEvaluation.evaluateThresholdGoalTier(percentZone4: effectivePercentZone4)
                     HStack(spacing: 10) {
                         metricTile(
                             label: "THRESHOLD GOAL",
@@ -216,7 +217,7 @@ struct DrillExecutionScorecard: View {
                         )
                         metricTile(
                             label: "ZONE 4 TIME",
-                            value: String(format: "%.0f%%", runRecord.percentZone4 * 100),
+                            value: String(format: "%.0f%%", effectivePercentZone4 * 100),
                             valueColor: thresholdTier == "met" ? .green : .orange
                         )
                     }
@@ -233,7 +234,7 @@ struct DrillExecutionScorecard: View {
                 let hrCeiling = drillId.targetHeartRateZone == 2 ? 144 : 135
                 let strain = AerobicStrainEvaluation.evaluate(
                     workingAvgHeartRate: Double(actualHR),
-                    percentZone4: runRecord.percentZone4,
+                    percentZone4: effectivePercentZone4,
                     zone2Ceiling: Double(hrCeiling),
                     isRecoveryPrescription: drillId.targetHeartRateZone != 2
                 )
@@ -303,7 +304,7 @@ struct DrillExecutionScorecard: View {
             // High threshold guardrail chip (if unexpected Zone 4 spike)
             let highStrain = AerobicStrainEvaluation.evaluate(
                 workingAvgHeartRate: Double(actualHR),
-                percentZone4: runRecord.percentZone4,
+                percentZone4: effectivePercentZone4,
                 zone2Ceiling: Double(drillId.targetHeartRateZone == 2 ? 144 : 135),
                 isRecoveryPrescription: drillId.targetHeartRateZone != 2
             )
@@ -311,7 +312,7 @@ struct DrillExecutionScorecard: View {
                 HStack(spacing: 4) {
                     Image(systemName: "bolt.fill")
                         .font(.caption2)
-                    Text(String(format: "Zone 4 Spike: %.0f%% (elevated threshold effort)", runRecord.percentZone4 * 100))
+                    Text(String(format: "Zone 4 Spike: %.0f%% (elevated threshold effort)", effectivePercentZone4 * 100))
                         .font(.caption2.bold())
                     Spacer()
                 }

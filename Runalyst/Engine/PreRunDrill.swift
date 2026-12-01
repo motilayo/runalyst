@@ -100,7 +100,8 @@ struct PreRunDrill: Sendable {
         DrillScheduleCore.schedule(
             for: id.rawValue,
             durationMinutes: duration.rawValue,
-            readinessState: readinessState.rawValue
+            readinessState: readinessState.rawValue,
+            isIndoor: isIndoor
         )
     }
 
@@ -108,7 +109,8 @@ struct PreRunDrill: Sendable {
         DrillScheduleCore.schedule(
             for: id.rawValue,
             durationMinutes: duration.rawValue,
-            readinessState: "productive"
+            readinessState: "productive",
+            isIndoor: isIndoor
         )
     }
 

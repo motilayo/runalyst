@@ -68,6 +68,12 @@ struct ContentView: View {
                 }
                 .task {
                     guard NSClassFromString("XCTestCase") == nil else { return }
+                    #if DEBUG
+                    if WindTunnelPhoneDriver.isActive {
+                        await WindTunnelPhoneDriver.shared.bootstrapIfNeeded(modelContext: modelContext)
+                        return
+                    }
+                    #endif
                     Task {
                         await syncData()
                     }
@@ -246,7 +252,8 @@ struct ContentView: View {
                             runSignatureData: dto.runSignatureData,
                             ambientTemperatureCelsius: dto.ambientTemperatureCelsius,
                             ambientHumidity: dto.ambientHumidity,
-                            classificationProvenanceRaw: dto.classificationProvenanceRaw
+                            classificationProvenanceRaw: dto.classificationProvenanceRaw,
+                            primerSegmentEndOffsetSeconds: dto.primerSegmentEndOffsetSeconds
                         )
                         modelContext.insert(newRun)
 
@@ -283,23 +290,26 @@ struct ContentView: View {
                             }
 
                             // 2. Generate ground-truth TrainingCorrection for CoreML personalization
-                            let effectivePace = newRun.workingAvgPace > 0 ? newRun.workingAvgPace : newRun.rawAvgPace
-                            let correction = TrainingCorrection(
-                                runRecordID: newRun.id,
-                                originalLabel: "Prescribed Drill",
-                                correctedLabel: dto.detectedTypeRaw,
-                                featureVector: [
-                                    effectivePace,
-                                    newRun.paceCV,
-                                    newRun.paceSlope,
-                                    newRun.percentZone4,
-                                    newRun.duration / 60.0
-                                ],
-                                createdAt: dto.date,
-                                isProcessed: false
-                            )
-                            modelContext.insert(correction)
-                            logger.info("Inserted ground-truth TrainingCorrection for prescribed drill: \(dto.detectedTypeRaw)")
+                            // Only for standalone drill sessions; combined Primer+Main runs carry a segment boundary.
+                            if (dto.primerSegmentEndOffsetSeconds ?? 0) <= 0 {
+                                let effectivePace = newRun.workingAvgPace > 0 ? newRun.workingAvgPace : newRun.rawAvgPace
+                                let correction = TrainingCorrection(
+                                    runRecordID: newRun.id,
+                                    originalLabel: "Prescribed Drill",
+                                    correctedLabel: dto.detectedTypeRaw,
+                                    featureVector: [
+                                        effectivePace,
+                                        newRun.paceCV,
+                                        newRun.paceSlope,
+                                        newRun.percentZone4,
+                                        newRun.duration / 60.0
+                                    ],
+                                    createdAt: dto.date,
+                                    isProcessed: false
+                                )
+                                modelContext.insert(correction)
+                                logger.info("Inserted ground-truth TrainingCorrection for prescribed drill: \(dto.detectedTypeRaw)")
+                            }
                         }
 
                         if (index + 1) % 25 == 0 || (index + 1) == sortedNewWorkouts.count {
@@ -376,12 +386,21 @@ struct ContentView: View {
                 )
                 profile.save()
                 await MainActor.run {
+                    let defaults = UserDefaults.standard
+                    let activeGoal = defaults.string(forKey: "trainingGoal") ?? "Base Building"
+                    let useMetric = defaults.object(forKey: "useMetricSystem") as? Bool
+                        ?? (Locale.current.measurementSystem == .metric)
+                    let runnerProfile = RunnerProfile.compute(
+                        from: allRuns,
+                        trainingGoal: activeGoal
+                    )
                     DailyTrainingStateStore.shared.invalidate()
-                    let state = DailyTrainingStateStore.shared.resolveState(runRecords: allRuns)
-                    let spec = state.activeSession.toPlannedSessionSpec()
-                    WatchCalibrationBridge.shared.publishContext(
-                        runs: allRuns,
-                        spec: spec
+                    _ = DailyTrainingStateStore.shared.resolveState(
+                        runRecords: allRuns,
+                        activeGoal: activeGoal,
+                        experienceLevel: runnerProfile.experienceLevel,
+                        useMetric: useMetric,
+                        userHeightCm: runnerProfile.userHeightCm
                     )
                 }
             }

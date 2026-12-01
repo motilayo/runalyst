@@ -20,7 +20,7 @@ public struct WatchMetricsView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             headerBar
 
             dynamicPaceGauge
@@ -28,10 +28,16 @@ public struct WatchMetricsView: View {
 
             metricsGrid
         }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 0)
+        .padding(.horizontal, 6)
+        .padding(.top, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(edges: .horizontal)
+        .overlay(alignment: .top) {
+            if let banner = displayState.bannerText, !banner.isEmpty {
+                WatchTransitionBanner(text: banner)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: displayState.bannerText)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             "Pace \(displayState.filteredPaceFormatted(useMetric: useMetricSystem)), Cadence \(displayState.filteredCadenceFormatted), Heart Rate \(displayState.filteredHeartRateFormatted)."
@@ -40,63 +46,140 @@ public struct WatchMetricsView: View {
 
     // MARK: - Header Bar
 
+    private var hasPrescribedSegment: Bool {
+        let hasTitle = !(displayState.segmentTitle ?? "").isEmpty
+        let hasRemaining = !(displayState.segmentRemainingFormatted ?? "").isEmpty
+        return hasTitle || hasRemaining
+    }
+
+    private var segmentSublineText: String? {
+        let parts = [displayState.segmentIndexLabel, displayState.nextSegmentLabel]
+            .compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var showSegmentSublineRow: Bool {
+        hasPrescribedSegment && (segmentSublineText != nil || !(displayState.activeBlockBadge ?? "").isEmpty)
+    }
+
     private var headerBar: some View {
-        HStack {
-            if let blockRemaining = displayState.activeBlockRemainingFormatted, !blockRemaining.isEmpty {
-                HStack(spacing: 4) {
-                    Text((displayState.activeBlockBadge ?? "BLOCK").uppercased())
+        VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                if hasPrescribedSegment {
+                    HStack(spacing: 4) {
+                        if let title = displayState.segmentTitle, !title.isEmpty {
+                            Text(title)
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        if let remaining = displayState.segmentRemainingFormatted, !remaining.isEmpty {
+                            Text(remaining)
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.white.opacity(0.12))
+                                .clipShape(Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let blockRemaining = displayState.activeBlockRemainingFormatted, !blockRemaining.isEmpty {
+                    HStack(spacing: 4) {
+                        Text((displayState.activeBlockBadge ?? "BLOCK").uppercased())
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(WatchColor.surgeTeal)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(blockRemaining)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                } else if !displayState.refractoryCountdownFormatted.isEmpty {
+                    HStack(spacing: 4) {
+                        Text("COOLDOWN")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(WatchColor.recoverAmber)
+                        Text(displayState.refractoryCountdownFormatted)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                } else if displayState.isCalibrating {
+                    HStack(spacing: 4) {
+                        Text("BASELINE")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(WatchColor.calibratingBlue)
+                        Text(displayState.calibrationProgressFormatted)
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                } else if !displayState.deviationTitle.isEmpty {
+                    Text(displayState.deviationTitle.uppercased())
                         .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(WatchColor.surgeTeal)
-                    Text(blockRemaining)
+                        .foregroundStyle(WatchColor.pace)
+                } else {
+                    Text(displayState.stateTitle.uppercased())
                         .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.white.opacity(0.12))
-                        .clipShape(Capsule())
                         .foregroundStyle(.secondary)
                 }
-            } else if !displayState.refractoryCountdownFormatted.isEmpty {
-                HStack(spacing: 4) {
-                    Text("COOLDOWN")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(WatchColor.recoverAmber)
-                    Text(displayState.refractoryCountdownFormatted)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.white.opacity(0.12))
-                        .clipShape(Capsule())
-                        .foregroundStyle(.secondary)
-                }
-            } else if displayState.isCalibrating {
-                HStack(spacing: 4) {
-                    Text("BASELINE")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(WatchColor.calibratingBlue)
-                    Text(displayState.calibrationProgressFormatted)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            } else if !displayState.deviationTitle.isEmpty {
-                Text(displayState.deviationTitle.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(WatchColor.pace)
-            } else {
-                Text(displayState.stateTitle.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+
+                Spacer(minLength: 2)
+
+                Text(displayState.elapsedTimeFormatted)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
 
-            Spacer()
+            if showSegmentSublineRow {
+                HStack(spacing: 4) {
+                    if let subline = segmentSublineText {
+                        Text(subline)
+                            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
 
-            Text(displayState.elapsedTimeFormatted)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+
+                    if let badge = displayState.activeBlockBadge, !badge.isEmpty {
+                        HStack(spacing: 2) {
+                            Text(badge.uppercased())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            if let blockRem = displayState.activeBlockRemainingFormatted, !blockRem.isEmpty {
+                                Text(blockRem)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(WatchColor.surgeTeal)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.white.opacity(0.10))
+                        .clipShape(Capsule())
+                    }
+                }
+            }
         }
+        .padding(.trailing, 10)
     }
 
     // MARK: - Dynamic Pace Gauge
@@ -116,8 +199,9 @@ public struct WatchMetricsView: View {
                     .frame(height: 6)
 
                 Capsule()
-                    .fill(WatchColor.cadence.opacity(0.40))
+                    .fill(WatchColor.cadence.opacity(0.45))
                     .frame(width: bandWidth, height: 6)
+                    .shadow(color: WatchColor.cadence.opacity(0.45), radius: 4)
                     .offset(x: bandStart)
 
                 Rectangle()
@@ -163,7 +247,7 @@ public struct WatchMetricsView: View {
                     title: "HEART RATE",
                     icon: WatchIcon.heartRate,
                     value: displayState.filteredHeartRateFormatted,
-                    subtitle: nil,
+                    subtitle: displayState.hrZoneSubtitle,
                     color: WatchColor.heartRate
                 )
 
@@ -187,14 +271,16 @@ public struct WatchMetricsView: View {
         subtitle: String?,
         color: Color
     ) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let cellFill = color == .white ? Color.white.opacity(0.08) : color.opacity(0.12)
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(color)
 
                 Text(title)
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .tracking(0.4)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -202,13 +288,14 @@ public struct WatchMetricsView: View {
             Text(value)
                 .font(.system(size: 24, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(.numericText())
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
 
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -216,13 +303,9 @@ public struct WatchMetricsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.09), lineWidth: 0.5)
-        )
+        .background(cellFill)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

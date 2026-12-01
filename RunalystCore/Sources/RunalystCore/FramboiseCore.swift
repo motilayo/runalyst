@@ -25,20 +25,52 @@ public enum FramboiseCore {
                 return speed >= 0.5
             }
         }
-        return buckets.filter { bucket in
+        return buckets.indices.compactMap { index in
+            let bucket = buckets[index]
             let speedMetersPerSecond = bucket.speedMetersPerSecond
             if bucket.cadenceSPM > 0 {
                 if bucket.cadenceSPM >= 130.0 {
-                    return true
+                    return bucket
                 } else if bucket.cadenceSPM >= 125.0 {
-                    return speedMetersPerSecond > 1.65
+                    return speedMetersPerSecond > 1.65 ? bucket : nil
+                } else if isBriefWristGlanceCadenceDip(at: index, in: buckets) {
+                    return bucket
                 } else {
-                    return false
+                    return nil
                 }
             } else {
-                return speedMetersPerSecond > 1.5
+                return (bucket.heartRateBPM > 0 && speedMetersPerSecond > 1.5) ? bucket : nil
             }
         }
+    }
+
+    /// Preserves genuine running buckets only during brief wrist-glance cadence dips (< 125 SPM at running speed)
+    /// without rescuing sustained walking cooldowns or warmups whose pace was clamped into running speed.
+    private static func isBriefWristGlanceCadenceDip(at index: Int, in buckets: [TelemetryBucket]) -> Bool {
+        let bucket = buckets[index]
+        guard bucket.cadenceSPM > 0,
+              bucket.cadenceSPM < 125.0,
+              bucket.speedMetersPerSecond >= 2.2 else {
+            return false
+        }
+
+        var start = index
+        while start > 0 && buckets[start - 1].cadenceSPM > 0 && buckets[start - 1].cadenceSPM < 125.0 {
+            start -= 1
+        }
+        var end = index
+        while end + 1 < buckets.count && buckets[end + 1].cadenceSPM > 0 && buckets[end + 1].cadenceSPM < 125.0 {
+            end += 1
+        }
+
+        let dipDuration = buckets[start...end].reduce(0.0) { $0 + $1.durationSeconds }
+        guard dipDuration <= 45.0 else { return false }
+
+        let leftIsRunning = start > 0 ? buckets[start - 1].cadenceSPM >= 135.0 : true
+        let rightIsRunning = end + 1 < buckets.count ? buckets[end + 1].cadenceSPM >= 135.0 : true
+        let hasAdjacentRunner = (start > 0 && buckets[start - 1].cadenceSPM >= 135.0)
+            || (end + 1 < buckets.count && buckets[end + 1].cadenceSPM >= 135.0)
+        return hasAdjacentRunner && leftIsRunning && rightIsRunning
     }
 
     /// Alias for filterRunningSamples to maintain ergonomic terminology.
@@ -72,11 +104,15 @@ public enum FramboiseCore {
 
         var totalDistanceMeters: Double = 0, totalCadence: Double = 0, totalHR: Double = 0
         var totalOscillation: Double = 0, totalStrideLength: Double = 0, totalGCT: Double = 0
+        var nonZeroCadenceCount = 0
         var oscillationBucketCount = 0, validHRBucketCount = 0, strideBucketCount = 0, gctBucketCount = 0
 
         for bucket in trimmed {
             totalDistanceMeters += bucket.distanceMeters
-            totalCadence += bucket.cadenceSPM
+            if bucket.cadenceSPM > 0 {
+                totalCadence += bucket.cadenceSPM
+                nonZeroCadenceCount += 1
+            }
 
             if bucket.heartRateBPM >= 40 {
                 totalHR += bucket.heartRateBPM
@@ -112,11 +148,18 @@ public enum FramboiseCore {
         }
 
         // Pure aggregate ratio: Divide newly calculated workingDuration (in seconds) by workingDistance (in kilometers)
-        let workingDistanceMetersFinal = isFullyActive ? (rawWorkoutDistance ?? totalDistanceMeters) : totalDistanceMeters
+        let workingDistanceMetersFinal: Double
+        if isFullyActive {
+            workingDistanceMetersFinal = rawWorkoutDistance ?? totalDistanceMeters
+        } else if let rawDistance = rawWorkoutDistance, rawDistance > 0 {
+            workingDistanceMetersFinal = min(totalDistanceMeters, rawDistance)
+        } else {
+            workingDistanceMetersFinal = totalDistanceMeters
+        }
         let workingDistanceKm = workingDistanceMetersFinal / 1000.0
         let workingPace = workingDistanceKm > 0 ? (workingDuration / workingDistanceKm) : 0.0
 
-        let workingCadence = totalCadence / Double(trimmed.count)
+        let workingCadence = nonZeroCadenceCount > 0 ? (totalCadence / Double(nonZeroCadenceCount)) : 0.0
         let workingHR = validHRBucketCount > 0 ? (totalHR / Double(validHRBucketCount)) : 0.0
         let workingOscillation: Double? = {
             if oscillationBucketCount > 0 {

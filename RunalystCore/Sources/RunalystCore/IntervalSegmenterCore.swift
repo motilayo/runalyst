@@ -187,13 +187,22 @@ public enum IntervalSegmenterCore {
 
     /// Evaluates whether the run exhibits monotonic quintile progression (accelerating pace across the run).
     public static func evaluateQuintileProgression(buckets: [TelemetryBucket]) -> Bool {
-        guard buckets.count >= 5 else { return false }
-        let quintileSize = buckets.count / 5
+        var workingBuckets = buckets
+        var trimmedCount = 0
+        while workingBuckets.count >= 20,
+              trimmedCount < 2,
+              let last = workingBuckets.last,
+              last.cadenceSPM < 140.0 && last.paceSecondsPerKm > 430.0 {
+            workingBuckets.removeLast()
+            trimmedCount += 1
+        }
+        guard workingBuckets.count >= 5 else { return false }
+        let quintileSize = workingBuckets.count / 5
         var quintilePaces: [Double] = []
         for index in 0..<5 {
             let start = index * quintileSize
-            let end = (index == 4) ? buckets.count : (index + 1) * quintileSize
-            let slice = buckets[start..<end]
+            let end = (index == 4) ? workingBuckets.count : (index + 1) * quintileSize
+            let slice = workingBuckets[start..<end]
             guard !slice.isEmpty else { return false }
             let avgPace = slice.map(\.paceSecondsPerKm).reduce(0, +) / Double(slice.count)
             quintilePaces.append(avgPace)
@@ -215,9 +224,13 @@ public enum IntervalSegmenterCore {
     }
 
     /// Segments continuous telemetry buckets into Work, Recovery, Steady, or Walking windows.
+    /// When buckets carry strictly advancing timestamps (real or workout-relative), computes true
+    /// elapsed offsets from `workoutStartDate` (or first bucket timestamp) so internal trimmed
+    /// gaps never pull phase end offsets earlier.
     public static func segmentPhases(
         buckets: [TelemetryBucket],
-        cadenceFloor: Double = 150.0
+        cadenceFloor: Double = 150.0,
+        workoutStartDate: Date? = nil
     ) -> [IntervalPhaseSegment] {
         guard !buckets.isEmpty else { return [] }
 
@@ -239,12 +252,36 @@ public enum IntervalSegmenterCore {
         let isUniformSteady = paceCV < 0.10 && (medPace - p20) < 20.0 && !hasCadenceSurges
         let surgePaceThreshold = hasLargePaceRange ? min(medPace - 30.0, p20 + 20.0) : (medPace - 20.0)
 
+        let hasAdvancingTimestamps: Bool = {
+            guard buckets.count >= 2 else { return workoutStartDate != nil }
+            var previousTime = buckets[0].timestamp
+            for idx in 1..<buckets.count {
+                if buckets[idx].timestamp < previousTime {
+                    return false
+                }
+                previousTime = buckets[idx].timestamp
+            }
+            return buckets[buckets.count - 1].timestamp.timeIntervalSince(buckets[0].timestamp) > 0.0
+        }()
+        let startRef = workoutStartDate ?? buckets[0].timestamp
+
         var raw: [IntervalPhaseSegment] = []
         var curKind: IntervalPhaseKind?
-        var segStart: Double = 0
-        var pSum = 0.0, cSum = 0.0, hrSum = 0.0, count = 0.0, hrCount = 0.0, elapsed = 0.0
+        var segStart: Double = 0.0
+        var lastSegEnd: Double = 0.0
+        var pSum = 0.0, cSum = 0.0, hrSum = 0.0, count = 0.0, hrCount = 0.0, cumulativeElapsed = 0.0
 
         for (index, b) in buckets.enumerated() {
+            let bucketStart: Double
+            let bucketEnd: Double
+            if hasAdvancingTimestamps {
+                bucketStart = max(0.0, b.timestamp.timeIntervalSince(startRef))
+                bucketEnd = bucketStart + b.durationSeconds
+            } else {
+                bucketStart = cumulativeElapsed
+                bucketEnd = cumulativeElapsed + b.durationSeconds
+            }
+
             let windowSize = 20
             let windowStart = max(0, index - windowSize / 2)
             let windowEnd = min(buckets.count - 1, index + windowSize / 2)
@@ -289,12 +326,12 @@ public enum IntervalSegmenterCore {
 
             if curKind == nil {
                 curKind = kind
-                segStart = elapsed
+                segStart = bucketStart
             } else if curKind != kind, let activeKind = curKind {
                 let pace = count > 0 ? pSum / count : 0, cad = count > 0 ? cSum / count : 0, hr = hrCount > 0 ? hrSum / hrCount : 0
-                raw.append(IntervalPhaseSegment(startSeconds: segStart, endSeconds: elapsed, kind: activeKind, avgPaceSecondsPerKm: pace, avgCadenceSPM: cad, avgHeartRateBPM: hr))
+                raw.append(IntervalPhaseSegment(startSeconds: segStart, endSeconds: lastSegEnd, kind: activeKind, avgPaceSecondsPerKm: pace, avgCadenceSPM: cad, avgHeartRateBPM: hr))
                 curKind = kind
-                segStart = elapsed
+                segStart = bucketStart
                 pSum = 0; cSum = 0; hrSum = 0; count = 0; hrCount = 0
             }
 
@@ -303,12 +340,14 @@ public enum IntervalSegmenterCore {
             if b.heartRateBPM >= 40.0 {
                 hrSum += b.heartRateBPM; hrCount += 1.0
             }
-            count += 1.0; elapsed += b.durationSeconds
+            count += 1.0
+            cumulativeElapsed += b.durationSeconds
+            lastSegEnd = max(lastSegEnd, bucketEnd)
         }
 
-        if let activeKind = curKind, elapsed > segStart {
+        if let activeKind = curKind, lastSegEnd > segStart {
             let pace = count > 0 ? pSum / count : 0, cad = count > 0 ? cSum / count : 0, hr = hrCount > 0 ? hrSum / hrCount : 0
-            raw.append(IntervalPhaseSegment(startSeconds: segStart, endSeconds: elapsed, kind: activeKind, avgPaceSecondsPerKm: pace, avgCadenceSPM: cad, avgHeartRateBPM: hr))
+            raw.append(IntervalPhaseSegment(startSeconds: segStart, endSeconds: lastSegEnd, kind: activeKind, avgPaceSecondsPerKm: pace, avgCadenceSPM: cad, avgHeartRateBPM: hr))
         }
 
         var consolidated = consolidatePhaseSegments(raw)
@@ -469,7 +508,7 @@ public enum IntervalSegmenterCore {
 
         let avgCycleContrast = cycles.isEmpty ? 0.0 : (cycles.map { $0.recoveryPaceSecondsPerKm - $0.workPaceSecondsPerKm }.reduce(0, +) / Double(cycles.count))
         let structuredIntervals = RunClassifierCore.hasStructuredIntervalPattern(buckets: buckets)
-        let isIntermittent = !isProgression && (structuredIntervals || (avgCycleContrast >= 25.0 && (cycles.count >= 3 || (cycles.count == 2 && cv >= 0.12 && !isUniformSteady))))
+        let isIntermittent = !isProgression && (structuredIntervals || (avgCycleContrast >= 25.0 && ((cycles.count >= 3 && (!isUniformSteady || avgCycleContrast >= 45.0)) || (cycles.count == 2 && cv >= 0.12 && !isUniformSteady))))
 
         return IntervalSegmentationReport(
             phases: phases,

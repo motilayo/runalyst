@@ -43,10 +43,8 @@ final class LiveCoachDTOCodableTests: XCTestCase {
 
         let drill10 = PreRunDrill(id: .cadencePyramids, previousCadence: 160, duration: .tenMinutes)
         let drill30 = PreRunDrill(id: .cadencePyramids, previousCadence: 160, duration: .thirtyMinutes)
-        let plan10 = drill10.buildWorkoutPlan()
-        let plan30 = drill30.buildWorkoutPlan()
-        XCTAssertNotNil(plan10)
-        XCTAssertNotNil(plan30)
+        XCTAssertEqual(drill10.generatePhases().reduce(0) { $0 + $1.durationSeconds }, 600)
+        XCTAssertEqual(drill30.generatePhases().reduce(0) { $0 + $1.durationSeconds }, 1800)
 
         // Verify DrillTemplate duration scaling
         let template = DrillTemplate.template(for: .cadencePyramids)

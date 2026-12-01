@@ -184,14 +184,16 @@ final class RunRecord {
             case .needsReview:
                 return true
             case .inferred:
-                return detectedTypeRaw == "Mixed Effort (Review)" || (classificationConfidence ?? 1.0) < 0.75
+                return detectedTypeRaw == "Mixed Effort (Review)"
+                    || (classificationConfidence ?? 1.0) < RunClassifierCore.confidenceReviewThreshold
             }
         }
         // Fallback for legacy records ingested before provenance tracking:
         if framboiseTags.contains("userConfirmedClassification") {
             return false
         }
-        return detectedTypeRaw == "Mixed Effort (Review)" || (classificationConfidence ?? 1.0) < 0.75
+        return detectedTypeRaw == "Mixed Effort (Review)"
+            || (classificationConfidence ?? 1.0) < RunClassifierCore.confidenceReviewThreshold
     }
 
     // MARK: - AI Coaching
@@ -223,6 +225,10 @@ final class RunRecord {
     var splits: [RunSplit] {
         signature?.splits ?? []
     }
+
+    /// Elapsed offset in seconds from workout start marking the end of an embedded Pre-Run Primer segment
+    /// inside a unified Watch session (`nil` for standalone workouts without Runalyst primer `.segment` events).
+    public var primerSegmentEndOffsetSeconds: Double?
 
     // MARK: - In-Memory Telemetry Buckets
     /// In-memory transient telemetry buckets extracted from HealthKit during active session or tests.
@@ -263,6 +269,7 @@ final class RunRecord {
         ambientTemperatureCelsius: Double? = nil,
         ambientHumidity: Double? = nil,
         classificationProvenanceRaw: String? = nil,
+        primerSegmentEndOffsetSeconds: Double? = nil,
         buckets: [BucketData] = []
     ) {
         self.id = id
@@ -293,6 +300,7 @@ final class RunRecord {
         self.runSignatureData = runSignatureData
         self.ambientTemperatureCelsius = ambientTemperatureCelsius
         self.ambientHumidity = ambientHumidity
+        self.primerSegmentEndOffsetSeconds = primerSegmentEndOffsetSeconds
         self.paceCV = paceCV
         self.paceSlope = paceSlope
         self.percentZone4 = percentZone4
@@ -389,6 +397,10 @@ extension RunRecord {
 
     /// Whether this workout is a short pre-run primer or technique drill rather than a main training session.
     var isPrimerWorkout: Bool {
+        if let primerEndOffset = primerSegmentEndOffsetSeconds, primerEndOffset > 0 {
+            let remainder = max(0.0, duration - primerEndOffset)
+            return remainder < 300.0
+        }
         guard duration <= 1200 else { return false } // <= 20 min
         if let drillName = prescribedDrillName,
            let drillId = PreRunDrillId.resolve(from: drillName),
@@ -407,8 +419,25 @@ extension RunRecord {
         guard !framboiseTags.contains("userUnlinkedDrill") else { return nil }
 
         // Long full-distance runs (> 25 min and > 4 km) that were not explicitly linked by the user
-        // should never be relabeled as short pre-run primer drills.
-        let isUnlinkedLongRun = duration > 1500 && totalDistanceMeters > 4000 && !framboiseTags.contains("userLinkedDrill")
+        // should never be relabeled as short pre-run primer drills. When a Runalyst primer segment
+        // boundary is persisted, scope duration, distance, and phase-segment inspection to [0, primerSegmentEndOffsetSeconds].
+        let primerEndOffset = primerSegmentEndOffsetSeconds.flatMap { $0 > 0 ? $0 : nil }
+        let effectiveDuration: TimeInterval = primerEndOffset.map { min(duration, $0) } ?? duration
+        let effectiveDistanceMeters: Double = {
+            guard let primerEndOffset else { return totalDistanceMeters }
+            if !buckets.isEmpty {
+                let sliced = TelemetrySliceCore.sliceBuckets(
+                    buckets.map { $0.toTelemetryBucket() },
+                    startSeconds: 0.0,
+                    endSeconds: primerEndOffset,
+                    workoutStart: date
+                )
+                return sliced.map(\.distanceMeters).reduce(0, +)
+            }
+            guard duration > 0 else { return totalDistanceMeters }
+            return totalDistanceMeters * min(1.0, max(0.0, primerEndOffset / duration))
+        }()
+        let isUnlinkedLongRun = effectiveDuration > 1500 && effectiveDistanceMeters > 4000 && !framboiseTags.contains("userLinkedDrill")
 
         func validatedDrillTitle(_ title: String) -> String? {
             guard let resolved = PreRunDrillId.resolve(from: title) else {
@@ -421,7 +450,7 @@ extension RunRecord {
             }
             if isUnlinkedLongRun {
                 // Structured 30-40 min (<= 2400s) Tempo Surges sessions are permitted when not manually unlinked
-                if resolved == .tempoSurges && duration <= 2400 {
+                if resolved == .tempoSurges && effectiveDuration <= 2400 {
                     return resolved.title
                 }
                 return nil
@@ -450,8 +479,17 @@ extension RunRecord {
             return validatedDrillTitle(canonical)
         }
         // 5. Structured 30-40 min (<= 2400s) 4x3m interval sessions matching Tempo Surges
-        if duration >= 1500 && duration <= 2400 {
-            if let phases = signature?.phaseSegments, !phases.isEmpty {
+        if effectiveDuration >= 1500 && effectiveDuration <= 2400 {
+            if let rawPhases = signature?.phaseSegments, !rawPhases.isEmpty {
+                let phases: [PhaseSegment] = {
+                    guard let primerEndOffset else { return rawPhases }
+                    return TelemetrySliceCore.slicePhaseSegments(
+                        rawPhases.map { $0.toIntervalPhaseSegment() },
+                        startSeconds: 0.0,
+                        endSeconds: primerEndOffset,
+                        shiftToZero: false
+                    ).map(PhaseSegment.init(from:))
+                }()
                 let workPhases = phases.filter { $0.kind.lowercased() == "work" && $0.durationSeconds >= 45.0 }
                 let recPhases = phases.filter { ($0.kind.lowercased() == "recovery" || $0.kind.lowercased() == "walking") && $0.durationSeconds >= 20.0 }
                 if workPhases.count >= 3 && recPhases.count >= 2 {
@@ -515,16 +553,8 @@ extension RunRecord {
                 if let recent = priorRuns.first(where: { !$0.isDeleted }) {
                     if recent.framboiseTags.contains("cardiacDrift") || recent.framboiseTags.contains("fatigueDrift") {
                         hadCardiacDrift = true
-                    } else {
-                        let analysisContext = WorkoutAnalysisContext(
-                            runRecord: recent,
-                            runSignature: recent.signature,
-                            macroProfile: nil,
-                            recoveryTimeline: RecoveryTimeline(now: runDate, lastHard: nil, hardSessionsLast72h: 0, requiredHours: 24, state: .productive)
-                        )
-                        if analysisContext.hasCardiacDrift {
-                            hadCardiacDrift = true
-                        }
+                    } else if WorkoutAnalysisContext.hasSplitCardiacDrift(for: recent) {
+                        hadCardiacDrift = true
                     }
                 }
 
@@ -612,6 +642,10 @@ extension RunRecord {
     func toSynthesisSample() -> SynthesisRunSample {
         let osc = workingAvgVerticalOscillation ?? rawAvgVerticalOscillation
         let stride = workingAvgStrideLength ?? rawAvgStrideLength
+        let isCombinedMain = (primerSegmentEndOffsetSeconds ?? 0) > 0 && !isPrimerWorkout
+        let effectiveType = (!isCombinedMain && prescribedDrillName?.isEmpty == false)
+            ? (prescribedDrillName ?? detectedTypeRaw)
+            : detectedTypeRaw
         return SynthesisRunSample(
             id: id,
             date: date,
@@ -621,7 +655,7 @@ extension RunRecord {
             workingAvgCadenceSPM: workingAvgCadence,
             workingAvgHeartRateBPM: workingAvgHeartRate,
             percentZone4: percentZone4,
-            detectedType: detectedTypeRaw,
+            detectedType: effectiveType,
             isPrimer: isPrimerWorkout,
             hadCardiacDrift: framboiseTags.contains("cardiacDrift") || framboiseTags.contains("fatigueDrift"),
             driftBPM: 0,
@@ -631,6 +665,83 @@ extension RunRecord {
             strideLengthMeters: stride,
             verticalRatio: verticalRatio
         )
+    }
+
+    /// Splits a unified workout with a persisted `primerSegmentEndOffsetSeconds` into separate primer
+    /// and main-run `SynthesisRunSample` entries for day-completion evaluation.
+    func toPartitionedSynthesisSamples() -> [SynthesisRunSample] {
+        guard let offset = primerSegmentEndOffsetSeconds, offset > 0 else {
+            return [toSynthesisSample()]
+        }
+        let primerDur = min(duration, offset)
+        let mainDur = max(0.0, duration - offset)
+        let baseDist = totalDistanceMeters > 0 ? totalDistanceMeters : (workingDistanceMeters ?? 0.0)
+        let osc = workingAvgVerticalOscillation ?? rawAvgVerticalOscillation
+        let stride = workingAvgStrideLength ?? rawAvgStrideLength
+
+        let (primerDist, mainDist): (Double, Double) = {
+            if !buckets.isEmpty {
+                let split = TelemetrySliceCore.splitBuckets(
+                    buckets.map { $0.toTelemetryBucket() },
+                    atOffsetSeconds: offset,
+                    workoutStart: date
+                )
+                let pDist = split.primer.map(\.distanceMeters).reduce(0, +)
+                let mDist = split.mainRun.map(\.distanceMeters).reduce(0, +)
+                if pDist > 0 || mDist > 0 {
+                    return (pDist, mDist)
+                }
+            }
+            guard duration > 0 else { return (baseDist, 0.0) }
+            let ratio = min(1.0, max(0.0, primerDur / duration))
+            let pDist = baseDist * ratio
+            return (pDist, max(0.0, baseDist - pDist))
+        }()
+
+        let primerSample = SynthesisRunSample(
+            id: id,
+            date: date,
+            durationSeconds: primerDur,
+            distanceMeters: primerDist,
+            workingAvgPaceSecPerKm: workingAvgPace,
+            workingAvgCadenceSPM: workingAvgCadence,
+            workingAvgHeartRateBPM: workingAvgHeartRate,
+            percentZone4: mainDur > 0 ? 0.0 : percentZone4,
+            detectedType: prescribedDrillName ?? detectedTypeRaw,
+            isPrimer: true,
+            hadCardiacDrift: false,
+            driftBPM: 0,
+            hadCadenceFade: false,
+            efficiencyFactor: efficiencyFactor,
+            verticalOscillationCm: osc,
+            strideLengthMeters: stride,
+            verticalRatio: verticalRatio
+        )
+
+        guard mainDur > 0 else {
+            return [primerSample]
+        }
+
+        let mainSample = SynthesisRunSample(
+            id: id,
+            date: date.addingTimeInterval(offset),
+            durationSeconds: mainDur,
+            distanceMeters: mainDist,
+            workingAvgPaceSecPerKm: workingAvgPace,
+            workingAvgCadenceSPM: workingAvgCadence,
+            workingAvgHeartRateBPM: workingAvgHeartRate,
+            percentZone4: percentZone4,
+            detectedType: detectedTypeRaw,
+            isPrimer: false,
+            hadCardiacDrift: framboiseTags.contains("cardiacDrift") || framboiseTags.contains("fatigueDrift"),
+            driftBPM: 0,
+            hadCadenceFade: framboiseTags.contains(FramboiseReadinessTag.cadenceFade),
+            efficiencyFactor: efficiencyFactor,
+            verticalOscillationCm: osc,
+            strideLengthMeters: stride,
+            verticalRatio: verticalRatio
+        )
+        return [primerSample, mainSample]
     }
 
     /// Converts this SwiftData RunRecord into a pure RunalystCore VolumeRunSample.

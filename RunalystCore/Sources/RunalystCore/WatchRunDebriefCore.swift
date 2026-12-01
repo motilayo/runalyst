@@ -147,10 +147,24 @@ extension AdaptivePacingCore {
             ? "\(Int((totalHRSum / Double(hrSampleCount)).rounded())) BPM"
             : "--"
 
+        // Resolve working/running cadence once so summary metric and form insight stay strictly coherent
+        let measuredRunningSPM: Int? = {
+            let candidate: Int?
+            if mainRunCadenceCount >= 30 {
+                candidate = Int((mainRunCadenceSum / Double(mainRunCadenceCount)).rounded())
+            } else if runningCadenceSampleCount >= 30 {
+                candidate = Int((runningCadenceSum / Double(runningCadenceSampleCount)).rounded())
+            } else if cadenceSampleCount > 0 {
+                candidate = Int((totalCadenceSum / Double(cadenceSampleCount)).rounded())
+            } else {
+                candidate = nil
+            }
+            guard let candidate, candidate >= 80 else { return nil }
+            return candidate
+        }()
+
         // Average Cadence formatting
-        let averageCadenceFormatted: String = (cadenceSampleCount > 0)
-            ? "\(Int((totalCadenceSum / Double(cadenceSampleCount)).rounded())) SPM"
-            : "--"
+        let averageCadenceFormatted: String = measuredRunningSPM.map { "\($0) SPM" } ?? "--"
 
         // 1. Adaptations bullet
         let adaptationsBullet: String
@@ -217,6 +231,9 @@ extension AdaptivePacingCore {
             let driftMinutes = max(1, Int((driftSec / 60.0).rounded()))
             let driftUnit = (driftMinutes == 1) ? "minute" : "minutes"
             efficiencyScoreBullet = "Stayed in live aerobic band for \(driftMinutes) \(driftUnit) before recovery shift."
+        } else if effortEaseCount > 0 {
+            let easeNoun = (effortEaseCount == 1) ? "1 effort-ease block" : "\(effortEaseCount) effort-ease blocks"
+            efficiencyScoreBullet = "Heart rate exceeded ceiling (\(easeNoun) triggered)."
         } else if elapsedSeconds < 60 || isCalibrating {
             efficiencyScoreBullet = "Ended before baseline calibration completed."
         } else {
@@ -224,16 +241,26 @@ extension AdaptivePacingCore {
             efficiencyScoreBullet = "Stayed in live aerobic band for all \(minuteNoun)."
         }
 
-        // 3. Form insight bullet
+        // 3. Form insight bullet (reuses coherent working cadence resolved above)
         let formInsightBullet: String
-        let resolvedCadence: Int? = cadenceBaselineSPM
-            ?? (cadenceSampleCount > 0
-                ? Int((totalCadenceSum / Double(cadenceSampleCount)).rounded())
-                : nil)
 
-        if let cadenceValue = resolvedCadence, cadenceValue >= 80 {
+        if let cadenceValue = measuredRunningSPM, cadenceValue >= 80 {
             let thresholdMeters = useMetricSystem ? 1000.0 : 1609.344
-            if let solidDist = solidCadenceUntilDistanceMeters, solidDist >= thresholdMeters {
+            let isConfirmedLateDrop: Bool = {
+                guard solidCadenceUntilDistanceMeters != nil else { return false }
+                if postCadenceDropCount < 15 {
+                    return true
+                }
+                guard preCadenceDropCount > 0 else { return false }
+                let postAvg = postCadenceDropSum / Double(postCadenceDropCount)
+                let preAvg = preCadenceDropSum / Double(preCadenceDropCount)
+                return postAvg < preAvg - 2.0
+            }()
+
+            let floorSPM = configuration.cadenceFloorSPM
+            if let solidDist = solidCadenceUntilDistanceMeters,
+               solidDist >= thresholdMeters,
+               isConfirmedLateDrop {
                 if useMetricSystem {
                     let km = max(1, Int((solidDist / 1000.0).rounded()))
                     formInsightBullet = "Held steady \(cadenceValue) SPM turnover until kilometer \(km)."
@@ -241,6 +268,10 @@ extension AdaptivePacingCore {
                     let mi = max(1, Int((solidDist / 1609.344).rounded()))
                     formInsightBullet = "Held steady \(cadenceValue) SPM turnover until mile \(mi)."
                 }
+            } else if cadenceValue < floorSPM - 3,
+                      solidCadenceUntilDistanceMeters == nil,
+                      runningCadenceSampleCount >= 60 {
+                formInsightBullet = "Averaged \(cadenceValue) SPM turnover (floor \(floorSPM) SPM)."
             } else {
                 formInsightBullet = "Held steady \(cadenceValue) SPM turnover across the run."
             }

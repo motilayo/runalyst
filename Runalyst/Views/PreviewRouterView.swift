@@ -10,13 +10,6 @@ struct PreviewRouterView: View {
         let template = DrillTemplate.template(for: .cadencePyramids)
         let baseCadence = 165
         let targetCadence: String? = template.calculateTargetCadence(baseCadence)
-        let drill = PreRunDrill(
-            id: .cadencePyramids,
-            previousCadence: baseCadence,
-            targetCadence: targetCadence,
-            duration: .tenMinutes,
-            hapticMode: .on
-        )
         let readout = DrillReadout.readout(
             for: .cadencePyramids,
             customTitle: template.title,
@@ -24,7 +17,6 @@ struct PreviewRouterView: View {
             previousCadence: baseCadence,
             customDuration: .tenMinutes
         )
-        let plan = drill.buildWorkoutPlan()
         let dto = DrillPrescriptionDTO(
             title: template.title,
             preRunDrillId: PreRunDrillId.cadencePyramids.rawValue,
@@ -37,7 +29,6 @@ struct PreviewRouterView: View {
 
         DrillInterstitialReadoutView(
             readout: readout,
-            workoutPlan: plan,
             prescriptionDTO: dto,
             onCommitToWatch: nil
         )
@@ -205,7 +196,6 @@ struct PreviewRouterView: View {
             )
             DrillInterstitialReadoutView(
                 readout: item.readout,
-                workoutPlan: item.plan,
                 prescriptionDTO: item.dto
             )
         case "DRILL_EXPLAINER_ADAPTED":
@@ -232,7 +222,6 @@ struct PreviewRouterView: View {
             )
             DrillInterstitialReadoutView(
                 readout: item.readout,
-                workoutPlan: item.plan,
                 prescriptionDTO: item.dto
             )
         case "VARIANCE_MAP":

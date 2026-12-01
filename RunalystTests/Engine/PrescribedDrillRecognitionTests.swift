@@ -1602,4 +1602,178 @@ final class PrescribedDrillRecognitionTests: XCTestCase {
         let workSegments = segments.filter { $0.kind == .work }
         XCTAssertGreaterThanOrEqual(workSegments.count, 2, "Cadence surges must not be suppressed when pace is uniform on treadmill")
     }
+
+    func testCombinedWorkoutPrimerScorecard_SlicesToPrimerSegmentOffsetOnly() {
+        let start = Date()
+        var buckets: [BucketData] = []
+        var cursor = start
+
+        func appendBuckets(seconds: Int, cadence: Double, hr: Double, pace: Double) {
+            for _ in 0..<(seconds / 15) {
+                buckets.append(
+                    BucketData(
+                        startTime: cursor,
+                        distanceMeters: 40.0,
+                        durationSeconds: 15.0,
+                        meanPaceSecPerKm: pace,
+                        meanCadence: cadence,
+                        meanHR: hr
+                    )
+                )
+                cursor = cursor.addingTimeInterval(15.0)
+            }
+        }
+
+        // First 420s: 2 clean Cadence Pyramids reps (90s @ 142, 2x(30s @ 166, 45s @ 132), 180s @ 142)
+        appendBuckets(seconds: 90, cadence: 142, hr: 130, pace: 420)
+        appendBuckets(seconds: 30, cadence: 166, hr: 146, pace: 333)
+        appendBuckets(seconds: 45, cadence: 132, hr: 128, pace: 500)
+        appendBuckets(seconds: 30, cadence: 166, hr: 148, pace: 333)
+        appendBuckets(seconds: 45, cadence: 132, hr: 128, pace: 500)
+        appendBuckets(seconds: 180, cadence: 142, hr: 134, pace: 380)
+
+        // Remaining 1200s (total 1620s = 27 min): Main Run with fast surges that MUST NOT pollute primer scorecard
+        for _ in 0..<4 {
+            appendBuckets(seconds: 150, cadence: 175, hr: 172, pace: 300)
+            appendBuckets(seconds: 150, cadence: 130, hr: 140, pace: 460)
+        }
+
+        let runRecord = RunRecord(
+            hkWorkoutID: UUID(),
+            date: start,
+            totalDistanceMeters: 4320,
+            duration: 1620,
+            rawAvgPace: 375,
+            rawAvgHeartRate: 148,
+            rawAvgCadence: 152,
+            workingAvgPace: 375,
+            workingAvgCadence: 152,
+            workingAvgHeartRate: 148,
+            paceCV: 0.12,
+            paceSlope: 0.0,
+            percentZone4: 0.35,
+            detectedTypeRaw: "Easy Run",
+            framboiseTags: ["prescribedDrill", "cadence_pyramids", "drill:Cadence Pyramids", "drillTarget:162-168"],
+            primerSegmentEndOffsetSeconds: 420.0,
+            buckets: buckets
+        )
+
+        let calc = DrillExecutionScorecard.calculateAdherence(
+            runRecord: runRecord,
+            drillId: .cadencePyramids,
+            baselineCadence: 155
+        )
+
+        XCTAssertEqual(calc.totalCount, 2, "Scorecard must evaluate only the 2 reps inside the 420s primer slice, not the 4 surges in the 1200s main run")
+        XCTAssertEqual(calc.metCount, 2)
+        XCTAssertEqual(calc.displayReps.count, 2)
+        XCTAssertTrue(calc.actualCadence < 155, "Actual primer cadence must reflect [0, 420] slice rather than main run surges")
+    }
+
+    func testDrillIntervalEvaluatorIndoorStridesSkips10sTreadmillRampLeadIn() {
+        // 15-min Indoor Strides schedule:
+        // 240s warmup + 6 x (10s ramp + 25s work + 50s easy jog recovery) + 150s cooldown = 900s
+        let start = Date()
+        var buckets: [BucketData] = []
+        var cursor = start
+
+        func appendFiveSecBuckets(seconds: Int, cadence: Double, hr: Double) {
+            let count = seconds / 5
+            for _ in 0..<count {
+                buckets.append(
+                    BucketData(
+                        startTime: cursor,
+                        distanceMeters: 15.0,
+                        durationSeconds: 5.0,
+                        meanPaceSecPerKm: 333.0,
+                        meanCadence: cadence,
+                        meanHR: hr
+                    )
+                )
+                cursor = cursor.addingTimeInterval(5.0)
+            }
+        }
+
+        // Warmup: 240s @ 167 SPM
+        appendFiveSecBuckets(seconds: 240, cadence: 167.0, hr: 136.0)
+        // 6 indoor Strides reps: 10s ramp @ 167 SPM (below target) + 25s work @ 178 SPM (on target) + 50s recovery @ 167 SPM
+        for _ in 0..<6 {
+            appendFiveSecBuckets(seconds: 10, cadence: 167.0, hr: 142.0)
+            appendFiveSecBuckets(seconds: 25, cadence: 178.0, hr: 158.0)
+            appendFiveSecBuckets(seconds: 50, cadence: 167.0, hr: 140.0)
+        }
+        // Cooldown: 150s @ 167 SPM
+        appendFiveSecBuckets(seconds: 150, cadence: 167.0, hr: 135.0)
+
+        let indoorSummary = DrillIntervalEvaluator.evaluate(
+            buckets: buckets,
+            drillId: .strides,
+            baselineCadence: 160,
+            workoutDuration: 900.0,
+            targetCadenceOverride: "174-182",
+            isIndoor: true
+        )
+
+        XCTAssertEqual(indoorSummary.totalIntervals, 6)
+        XCTAssertEqual(indoorSummary.intervalsMet, 6, "Indoor schedule must skip the 10s ramp lead-in and grade the 25s work window")
+        XCTAssertEqual(indoorSummary.workCadenceAvg, 178)
+        XCTAssertTrue(indoorSummary.reps.allSatisfy(\.isMet))
+
+        let outdoorSummary = DrillIntervalEvaluator.evaluate(
+            buckets: buckets,
+            drillId: .strides,
+            baselineCadence: 160,
+            workoutDuration: 900.0,
+            targetCadenceOverride: "174-182",
+            isIndoor: false
+        )
+
+        XCTAssertLessThan(outdoorSummary.intervalsMet, 6, "Outdoor schedule without ramp lead-in misaligns with indoor ramp timing")
+    }
+
+    func testSevenMinutePrimerGradesTwoRepsAndIgnoresCooldownWalk() {
+        let now = Date()
+        var buckets: [BucketData] = []
+        var currentTime = now
+
+        func appendBuckets(seconds: Int, cadence: Double, hr: Double) {
+            let count = seconds / 5
+            for _ in 0..<count {
+                buckets.append(BucketData(
+                    startTime: currentTime,
+                    distanceMeters: 10.0,
+                    durationSeconds: 5.0,
+                    meanPaceSecPerKm: 520.0,
+                    meanCadence: cadence,
+                    meanHR: hr
+                ))
+                currentTime = currentTime.addingTimeInterval(5.0)
+            }
+        }
+
+        // 7-min indoor acuteFatigue Cadence Pyramids:
+        // 90s warmup @ 140 SPM, 2 x (5s ramp + 30s work @ 151 SPM + 40s rec @ 132 SPM), 180s cooldown walk @ 112 SPM
+        appendBuckets(seconds: 90, cadence: 140.0, hr: 126.0)
+        for _ in 0..<2 {
+            appendBuckets(seconds: 5, cadence: 144.0, hr: 132.0)
+            appendBuckets(seconds: 30, cadence: 151.0, hr: 142.0)
+            appendBuckets(seconds: 40, cadence: 132.0, hr: 134.0)
+        }
+        appendBuckets(seconds: 180, cadence: 112.0, hr: 115.0)
+
+        let summary = DrillIntervalEvaluator.evaluate(
+            buckets: buckets,
+            drillId: .cadencePyramids,
+            baselineCadence: 144,
+            workoutDuration: 3600.0,
+            targetCadenceOverride: "147-153",
+            primerSegmentEndOffsetSeconds: 420.5,
+            workoutStartDate: now,
+            isIndoor: true
+        )
+
+        XCTAssertEqual(summary.totalIntervals, 2, "7-minute primer must evaluate 2 reps, not 4 over the cooldown walk")
+        XCTAssertEqual(summary.intervalsMet, 2)
+        XCTAssertEqual(summary.workCadenceAvg, 151)
+    }
 }

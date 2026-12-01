@@ -3,7 +3,7 @@
 Runalyst is architected around a strict **Assay-Driven Engineering Model** separating pure deterministic sports science from heavy iOS platform infrastructure through a bidirectional air-gap:
 
 - **Forward Air-Gap (`RunalystCore`)**: A pure, sans-I/O Swift Package containing 27 cohesive domain modules (`<= 500 LOC` each) importing only `Foundation`. It deterministically models biomechanical kinematics, cardiovascular load, interval segmentation, and training horizons.
-- **Reverse Air-Gap (Foundry & Hollow Views)**: iOS service adapters (`Runalyst/Engine/`, `Runalyst/Managers/`) hydrate persistence models and map to `WorkoutKit`. SwiftUI presentation views (`Runalyst/Views/`) and display modals (`DrillReadout.swift`) are pure read-only renderers over immutable `RunalystCore` structs.
+- **Reverse Air-Gap (Foundry & Hollow Views)**: iOS service adapters (`Runalyst/Engine/`, `Runalyst/Managers/`, `Runalyst/Services/`) hydrate persistence models and bridge unified `SessionPlan` payloads to `RunalystWatch`. SwiftUI presentation views (`Runalyst/Views/`) and display modals (`DrillReadout.swift`) are pure read-only renderers over immutable `RunalystCore` structs.
 
 For the overarching product manifesto and User-Centered Design philosophy, see [The Runalyst Product & Architecture Blueprint](BLUEPRINT.md).
 
@@ -14,7 +14,7 @@ For the overarching product manifesto and User-Centered Design philosophy, see [
 ```mermaid
 flowchart TD
     subgraph AppleFrameworks["Platform Frameworks (iOS 26+)"]
-        HK["Apple HealthKit / WorkoutKit"]
+        HK["Apple HealthKit"]
         FM["Apple FoundationModels (LanguageModelSession)"]
     end
 
@@ -23,7 +23,7 @@ flowchart TD
         MM["ModelManager\n(CoreML Tabular Classifier)"]
         RAA["RunAnalyzerActor\n(@ModelActor Concurrency)"]
         SSE["SessionSynthesisEngine\n(State Hydration)"]
-        PRD["PreRunDrill\n(WorkoutKit Bridge)"]
+        PRD["PreRunDrill & WatchCalibrationBridge\n(SessionPlan + WCSession)"]
         DB[("SwiftData SQLite Store\n(Persistent Models)")]
     end
 
@@ -88,7 +88,7 @@ iOS-specific classes that bridge device telemetry to `RunalystCore` and back:
 - **`HealthKitManager.swift`**: Passive workout ingestion, batching commits every 25 runs, and O(1) set-based deduplication (`Set<UUID>`).
 - **`RunAnalyzerActor.swift`**: Background `@ModelActor` calculating 30-day relative baselines, invoking CoreML, and executing FoundationModels synthesis without blocking the UI.
 - **`SessionSynthesisEngine.swift`**: Maps SwiftData records into pure `DailyTrainingState` and `SessionHorizonCore` entities.
-- **`PreRunDrill.swift`**: Maps `DrillScheduleCore` steps directly to Apple `WorkoutKit` custom workouts with indoor/outdoor cadence alert adjustments.
+- **`PreRunDrill.swift` & `WatchCalibrationBridge.swift`**: Adapts `DrillScheduleCore` and `SessionPlanCore` presets and publishes unified `SessionPlan` payloads to `RunalystWatch` via `WCSession` and `HKHealthStore.startWatchApp`. (Legacy WorkoutKit scheduling is removed; only a one-time `removeAllWorkouts()` cleanup runs on first launch.)
 - **`ModelManager.swift`**: Wraps the tabular `RunalystClassifier.mlmodel` for inference across 11 taxonomic running classes.
 
 ### 3. Hollow Views & Display Modals (`Runalyst/Views/`)

@@ -22,7 +22,10 @@ public enum DrillEvaluationCore {
         case "strides", "neuromuscular_primer", "hill_bounds", "fartlek_primer":
             return workCadence >= (lower - 2) && workCadence <= 195
 
-        case "rhythm_intervals", "cadence_pyramids":
+        case "cadence_pyramids":
+            return workCadence >= lower && workCadence <= min(185, upper + 8)
+
+        case "rhythm_intervals":
             return workCadence >= (lower - 2) && workCadence <= min(185, upper + 8)
 
         default: // zone2, recovery_jog, aerobic_flush, etc.
@@ -240,10 +243,16 @@ public enum DrillEvaluationCore {
             var duration: Double
             var cadences: [Double]
             var hrs: [Double]
+            var paceWeightedSum: Double
+            var paceDurationSum: Double
             var avgCadence: Double { cadences.isEmpty ? 0 : (cadences.reduce(0, +) / Double(cadences.count)) }
             var avgHR: Double {
                 let valid = hrs.filter { $0 > 0 }
                 return valid.isEmpty ? 0 : (valid.reduce(0, +) / Double(valid.count))
+            }
+            var avgPaceSecondsPerKm: Double? {
+                guard paceDurationSum > 0 else { return nil }
+                return paceWeightedSum / paceDurationSum
             }
         }
 
@@ -252,22 +261,49 @@ public enum DrillEvaluationCore {
         var currentC = [active[0].cadenceSPM]
         var currentHR = [active[0].heartRateBPM]
         var currentDur = active[0].durationSeconds
+        var currentPaceSum = active[0].paceSecondsPerKm > 0 ? (active[0].paceSecondsPerKm * active[0].durationSeconds) : 0.0
+        var currentPaceDur = active[0].paceSecondsPerKm > 0 ? active[0].durationSeconds : 0.0
 
         for i in 1..<active.count {
-            let isWork = active[i].cadenceSPM >= threshold
+            let b = active[i]
+            let isWork = b.cadenceSPM >= threshold
+            let bPaceWeighted = b.paceSecondsPerKm > 0 ? (b.paceSecondsPerKm * b.durationSeconds) : 0.0
+            let bPaceDur = b.paceSecondsPerKm > 0 ? b.durationSeconds : 0.0
             if isWork == currentIsWork {
-                currentC.append(active[i].cadenceSPM)
-                currentHR.append(active[i].heartRateBPM)
-                currentDur += active[i].durationSeconds
+                currentC.append(b.cadenceSPM)
+                currentHR.append(b.heartRateBPM)
+                currentDur += b.durationSeconds
+                currentPaceSum += bPaceWeighted
+                currentPaceDur += bPaceDur
             } else {
-                segments.append(WaveSegment(isWork: currentIsWork, duration: currentDur, cadences: currentC, hrs: currentHR))
+                segments.append(
+                    WaveSegment(
+                        isWork: currentIsWork,
+                        duration: currentDur,
+                        cadences: currentC,
+                        hrs: currentHR,
+                        paceWeightedSum: currentPaceSum,
+                        paceDurationSum: currentPaceDur
+                    )
+                )
                 currentIsWork = isWork
-                currentC = [active[i].cadenceSPM]
-                currentHR = [active[i].heartRateBPM]
-                currentDur = active[i].durationSeconds
+                currentC = [b.cadenceSPM]
+                currentHR = [b.heartRateBPM]
+                currentDur = b.durationSeconds
+                currentPaceSum = bPaceWeighted
+                currentPaceDur = bPaceDur
             }
         }
-        segments.append(WaveSegment(isWork: currentIsWork, duration: currentDur, cadences: currentC, hrs: currentHR))
+        segments.append(
+            WaveSegment(
+                isWork: currentIsWork,
+                duration: currentDur,
+                cadences: currentC,
+                hrs: currentHR,
+                paceWeightedSum: currentPaceSum,
+                paceDurationSum: currentPaceDur
+            )
+        )
 
         var debounced: [WaveSegment] = []
         for seg in segments {
@@ -275,6 +311,8 @@ public enum DrillEvaluationCore {
                 debounced[debounced.count - 1].duration += seg.duration
                 debounced[debounced.count - 1].cadences.append(contentsOf: seg.cadences)
                 debounced[debounced.count - 1].hrs.append(contentsOf: seg.hrs)
+                debounced[debounced.count - 1].paceWeightedSum += seg.paceWeightedSum
+                debounced[debounced.count - 1].paceDurationSum += seg.paceDurationSum
             } else if debounced.count >= 2,
                       seg.isWork,
                       let gap = debounced.last,
@@ -285,6 +323,8 @@ public enum DrillEvaluationCore {
                 debounced[debounced.count - 1].duration += (removedGap.duration + seg.duration)
                 debounced[debounced.count - 1].cadences.append(contentsOf: removedGap.cadences + seg.cadences)
                 debounced[debounced.count - 1].hrs.append(contentsOf: removedGap.hrs + seg.hrs)
+                debounced[debounced.count - 1].paceWeightedSum += (removedGap.paceWeightedSum + seg.paceWeightedSum)
+                debounced[debounced.count - 1].paceDurationSum += (removedGap.paceDurationSum + seg.paceDurationSum)
             } else {
                 debounced.append(seg)
             }
@@ -302,13 +342,16 @@ public enum DrillEvaluationCore {
 
             let repRecCadence: Int
             let repRecHR: Int
+            let repRecPace: Double?
             if i + 1 < debounced.count && !debounced[i + 1].isWork {
                 let recSeg = debounced[i + 1]
                 repRecCadence = Int(round(recSeg.avgCadence))
                 repRecHR = Int(round(recSeg.avgHR))
+                repRecPace = recSeg.avgPaceSecondsPerKm
             } else {
                 repRecCadence = max(130, context.baselineCadence - 20)
                 repRecHR = 0
+                repRecPace = nil
             }
 
             let isMet = checkIsMet(workCadence: repWorkCadence, workHeartRate: repWorkHR, context: context)
@@ -319,7 +362,10 @@ public enum DrillEvaluationCore {
                 workHeartRate: repWorkHR,
                 recoveryCadence: repRecCadence,
                 recoveryHeartRate: repRecHR,
-                isMet: isMet
+                isMet: isMet,
+                durationSeconds: seg.duration,
+                workPaceSecondsPerKm: seg.avgPaceSecondsPerKm,
+                recoveryPaceSecondsPerKm: repRecPace
             ))
             repIndex += 1
         }
@@ -335,6 +381,7 @@ public enum DrillEvaluationCore {
     ) -> DrillIntervalSummaryCore {
         let warmupSec = schedule.warmupSeconds
         let iterations = schedule.iterations
+        let rampSec = Double(schedule.rampLeadInSeconds)
         let workSec = schedule.workSeconds
         let recSec = schedule.recoverySeconds
 
@@ -342,9 +389,10 @@ public enum DrillEvaluationCore {
             return evaluateContinuous(buckets: buckets, context: context)
         }
 
+        let cycle = rampSec + workSec + recSec
         var reps: [DrillIntervalRepCore] = []
         for i in 0..<iterations {
-            let workStartOffset = warmupSec + Double(i) * (workSec + recSec)
+            let workStartOffset = warmupSec + Double(i) * cycle + rampSec
             let workEndOffset = workStartOffset + workSec
             let recStartOffset = workEndOffset
             let recEndOffset = recStartOffset + recSec
@@ -373,6 +421,20 @@ public enum DrillEvaluationCore {
             let validRecHR = recBuckets.map(\.heartRateBPM).filter { $0 > 0 }
             let repRecHR = validRecHR.isEmpty ? 0 : Int(round(validRecHR.reduce(0, +) / Double(validRecHR.count)))
 
+            let workDurSum = workBuckets.reduce(0.0) { $0 + $1.durationSeconds }
+            let validWorkPaceDur = workBuckets.filter { $0.paceSecondsPerKm > 0 && $0.durationSeconds > 0 }
+            let workPaceAvg: Double? = {
+                let dSum = validWorkPaceDur.reduce(0.0) { $0 + $1.durationSeconds }
+                guard dSum > 0 else { return nil }
+                return validWorkPaceDur.reduce(0.0) { $0 + $1.paceSecondsPerKm * $1.durationSeconds } / dSum
+            }()
+            let validRecPaceDur = recBuckets.filter { $0.paceSecondsPerKm > 0 && $0.durationSeconds > 0 }
+            let recPaceAvg: Double? = {
+                let dSum = validRecPaceDur.reduce(0.0) { $0 + $1.durationSeconds }
+                guard dSum > 0 else { return nil }
+                return validRecPaceDur.reduce(0.0) { $0 + $1.paceSecondsPerKm * $1.durationSeconds } / dSum
+            }()
+
             let isMet = checkIsMet(workCadence: repWorkCadence, workHeartRate: repWorkHR, context: context)
 
             reps.append(DrillIntervalRepCore(
@@ -381,7 +443,10 @@ public enum DrillEvaluationCore {
                 workHeartRate: repWorkHR,
                 recoveryCadence: repRecCadence,
                 recoveryHeartRate: repRecHR,
-                isMet: isMet
+                isMet: isMet,
+                durationSeconds: workDurSum > 0 ? workDurSum : workSec,
+                workPaceSecondsPerKm: workPaceAvg,
+                recoveryPaceSecondsPerKm: recPaceAvg
             ))
         }
 

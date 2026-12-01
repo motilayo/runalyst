@@ -1,13 +1,12 @@
 import Foundation
 import SwiftUI
-import WorkoutKit
 import RunalystCore
 
 /// Structured, human-readable readout bridging the gap between the static dashboard
-/// and the active WorkoutKit session on Apple Watch.
+/// and the active session in Runalyst on Apple Watch.
 ///
 /// Provides mental preparation for the runner before the Apple Watch takes over their wrist
-/// with haptic taps and timers, translating complex WorkoutKit phase data into plain English
+/// with haptic taps and timers, translating phase geometry into plain English
 /// and visual geometry across three conversational pillars:
 /// 1. The Overview
 /// 2. The Breakdown (accompanied by the visual geometry timeline)
@@ -64,7 +63,8 @@ struct DrillReadout: Sendable, Identifiable {
         targetCadence: String? = nil,
         previousCadence: Int? = nil,
         customDuration: DrillDuration? = nil,
-        customCoachingTip: String? = nil
+        customCoachingTip: String? = nil,
+        isIndoor: Bool = false
     ) -> DrillReadout {
         switch drillId {
         case .tempoSurges:
@@ -76,7 +76,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .tempoSurges,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -118,7 +119,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .strides,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -155,7 +157,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .zone2Run,
                 previousCadence: previousCadence,
                 targetCadence: nil,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -191,7 +194,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .cadencePyramids,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -221,7 +225,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .rhythmIntervals,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -252,7 +257,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .neuromuscularPrimer,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -282,7 +288,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .hillBounds,
                 previousCadence: previousCadence,
                 targetCadence: targetCadence,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
             let breakdownText = drill.coreSchedule.generateStructureBreakdownProse()
@@ -310,7 +317,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .recoveryJog,
                 previousCadence: previousCadence,
                 targetCadence: nil,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -345,7 +353,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .aerobicFlush,
                 previousCadence: previousCadence,
                 targetCadence: nil,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
 
@@ -381,7 +390,8 @@ struct DrillReadout: Sendable, Identifiable {
                 id: .fartlekPrimer,
                 previousCadence: previousCadence,
                 targetCadence: targetStr,
-                duration: duration
+                duration: duration,
+                isIndoor: isIndoor
             )
             let phases = drill.generatePhases()
             let breakdownText = drill.coreSchedule.generateStructureBreakdownProse()
@@ -416,6 +426,5 @@ struct DrillReadout: Sendable, Identifiable {
 struct ActiveDrillReadoutItem: Identifiable, Sendable {
     var id: String { readout.id }
     let readout: DrillReadout
-    let plan: WorkoutPlan
     let dto: DrillPrescriptionDTO
 }

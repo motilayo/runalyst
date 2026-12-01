@@ -25,7 +25,8 @@ struct DrillSchedule: Sendable, Equatable {
         cooldownSeconds: Double,
         iterations: Int,
         workSeconds: Double,
-        recoverySeconds: Double
+        recoverySeconds: Double,
+        isIndoor: Bool = false
     ) {
         self.drillId = drillId
         self.durationCategory = durationCategory
@@ -36,7 +37,8 @@ struct DrillSchedule: Sendable, Equatable {
             cooldownSeconds: cooldownSeconds,
             iterations: iterations,
             workSeconds: workSeconds,
-            recoverySeconds: recoverySeconds
+            recoverySeconds: recoverySeconds,
+            isIndoor: isIndoor
         )
     }
 
@@ -60,8 +62,18 @@ struct DrillSchedule: Sendable, Equatable {
         )
     }
 
-    static func schedule(for drillId: PreRunDrillId, duration: DrillDuration) -> DrillSchedule {
-        let core = DrillScheduleCore.schedule(for: drillId.rawValue, durationMinutes: duration.rawValue)
+    static func schedule(
+        for drillId: PreRunDrillId,
+        duration: DrillDuration,
+        readinessState: ReadinessState = .productive,
+        isIndoor: Bool = false
+    ) -> DrillSchedule {
+        let core = DrillScheduleCore.schedule(
+            for: drillId.rawValue,
+            durationMinutes: duration.rawValue,
+            readinessState: readinessState.rawValue,
+            isIndoor: isIndoor
+        )
         return DrillSchedule(drillId: drillId, durationCategory: duration, core: core)
     }
 

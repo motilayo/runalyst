@@ -11,14 +11,14 @@ struct BaselineStats: Sendable {
     let avgPace: Double
     let avgCadence: Double
     let avgHR: Double
-    let avgOscillation: Double
+    let avgOscillation: Double?
     let avgStrideLength: Double?
 
     init(
         avgPace: Double,
         avgCadence: Double,
         avgHR: Double,
-        avgOscillation: Double,
+        avgOscillation: Double? = nil,
         avgStrideLength: Double? = nil
     ) {
         self.avgPace = avgPace
@@ -171,6 +171,14 @@ class CoachingEngine {
         }
 
         if force, let oldInsight = runRecord.insight {
+            if let oldDrills = oldInsight.drillRecommendations {
+                for oldDrill in oldDrills {
+                    runRecord.modelContext?.delete(oldDrill)
+                }
+            }
+            if let legacyDrill = oldInsight.drillRecommendation {
+                runRecord.modelContext?.delete(legacyDrill)
+            }
             runRecord.modelContext?.delete(oldInsight)
             runRecord.insight = nil
             try? runRecord.modelContext?.save()
@@ -489,6 +497,14 @@ class CoachingEngine {
         }
 
         if force, let oldInsight = runRecord.insight {
+            if let oldDrills = oldInsight.drillRecommendations {
+                for oldDrill in oldDrills {
+                    runRecord.modelContext?.delete(oldDrill)
+                }
+            }
+            if let legacyDrill = oldInsight.drillRecommendation {
+                runRecord.modelContext?.delete(legacyDrill)
+            }
             runRecord.modelContext?.delete(oldInsight)
             runRecord.insight = nil
             try? runRecord.modelContext?.save()

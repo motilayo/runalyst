@@ -441,6 +441,44 @@ public enum PhysiologicalDiagnosisCore {
             pacing: pacingVerdict
         )
     }
-}
 
+    /// Generates sensor-grounded cadence prompt context for AI coaching, suppressing ground-contact-time
+    /// claims whenever a footpod or GCT sensor is absent and crediting baseline turnover gains.
+    public static func cadencePromptSummary(
+        workingCadence: Double,
+        baselineCadence: Double,
+        cadenceFloor: Int,
+        isRecoveryRun: Bool,
+        hasGroundContactSensor: Bool
+    ) -> String {
+        let cadenceDelta = workingCadence - baselineCadence
+        let effectiveFloor = isRecoveryRun ? Double(cadenceFloor - 10) : Double(cadenceFloor)
+        let isSubFloor = workingCadence < effectiveFloor
+        let isCadenceImproved = (cadenceDelta >= 0.0 || workingCadence >= 170.0) && !isSubFloor
+
+        if isRecoveryRun {
+            return "Cadence averaged \(Int(workingCadence)) SPM during this active recovery session. Effort and heart rate were kept low to flush fatigue without mechanical strain."
+        } else if isSubFloor {
+            if !hasGroundContactSensor {
+                if cadenceDelta > 0.0 {
+                    let gain = max(1, Int(cadenceDelta.rounded()))
+                    return "Cadence rose +\(gain) SPM over baseline to \(Int(workingCadence)) SPM (still below the \(Int(effectiveFloor)) SPM floor). Credit the improvement over baseline while coaching quicker, lighter leg turnover without praising form precision."
+                }
+                return "Cadence was \(Int(workingCadence)) SPM (BELOW the \(Int(effectiveFloor)) SPM floor). Leg turnover rate was slower than target; encourage quicker steps underneath the hips without praising form precision."
+            }
+            return "Cadence was \(Int(workingCadence)) SPM (BELOW the \(Int(effectiveFloor)) SPM floor). Turnover is slow with longer GCT telemetry; DO NOT praise form or turnover precision."
+        } else if isCadenceImproved {
+            if workingCadence >= 170.0 && cadenceDelta < 0.0 {
+                return "Cadence averaged an optimal \(Int(workingCadence)) SPM, maintaining strong turnover above the 170 SPM efficiency zone despite a slight drop."
+            } else if cadenceDelta > 0.0 {
+                return "Cadence increased by \(Int(cadenceDelta)) SPM, showing lighter foot turnover and reduced impact."
+            }
+            return "Cadence held steady at \(Int(workingCadence)) SPM, matching baseline."
+        } else if !hasGroundContactSensor {
+            return "Cadence dropped by \(Int(abs(cadenceDelta))) SPM, indicating slightly slower step rate turnover."
+        } else {
+            return "Cadence dropped by \(Int(abs(cadenceDelta))) SPM, indicating slower turnover on measured contact metrics."
+        }
+    }
+}
 

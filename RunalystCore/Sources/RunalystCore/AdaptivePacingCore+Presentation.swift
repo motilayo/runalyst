@@ -159,6 +159,47 @@ public struct PacingEventFeedbackSpec: Sendable, Equatable {
                 voiceCueText: nil,
                 accentToken: accent
             )
+        case .stepTransition(let title, let targetCadenceSPM):
+            if title == "Ramp Up" {
+                self.init(
+                    haptic: .subtleConfirmation,
+                    voiceCueText: "Ramp up speed.",
+                    accentToken: .neutral
+                )
+            } else {
+                let voiceCue: String = {
+                    if let spm = targetCadenceSPM, spm > 0 {
+                        return "\(title), \(spm) cadence."
+                    }
+                    return "\(title)."
+                }()
+                self.init(
+                    haptic: targetCadenceSPM != nil ? .ascendingDoublePulse : .subtleConfirmation,
+                    voiceCueText: voiceCue,
+                    accentToken: targetCadenceSPM != nil ? .vibrantGreen : .neutral
+                )
+            }
+        case .segmentTransition(_, let toTitle, let toDurationMinutes, let hrCeilingBPM):
+            let durationPart: String = {
+                guard toDurationMinutes > 0 else { return "" }
+                let unit = (toDurationMinutes == 1) ? "minute" : "minutes"
+                return ", \(toDurationMinutes) \(unit)"
+            }()
+            let hrPart: String = {
+                guard let hrCeilingBPM, hrCeilingBPM > 0 else { return "" }
+                return ", heart rate under \(hrCeilingBPM)"
+            }()
+            self.init(
+                haptic: .success,
+                voiceCueText: "\(toTitle)\(durationPart)\(hrPart).",
+                accentToken: hrCeilingBPM != nil ? .electricBlue : .vibrantGreen
+            )
+        case .sessionPlanComplete(let title):
+            self.init(
+                haptic: .success,
+                voiceCueText: "\(title) complete.",
+                accentToken: .electricBlue
+            )
         }
     }
 
@@ -180,6 +221,9 @@ extension PacingEvent {
 }
 
 // MARK: - Display State
+
+/// Backward-compatible alias for pure pacing display state snapshot.
+public typealias AdaptivePacingDisplayState = PacingDisplayState
 
 /// Pure, pre-rendered snapshot for hollow watchOS and iOS views.
 ///
@@ -222,6 +266,19 @@ public struct PacingDisplayState: Sendable, Equatable {
     public let activeTactileCue: ActiveTactileCue?
     public let totalDistanceMeters: Double?
 
+    // Prescribed Session Segment Fields
+    public let segmentTitle: String?
+    public let segmentRemainingFormatted: String?
+    public let segmentRemainingSeconds: Int?
+    public let segmentIndexLabel: String?
+    public let nextSegmentLabel: String?
+    public let hrZoneSubtitle: String?
+    public let bannerText: String?
+    public let activeStepLabel: String?
+    public let activeStepRemainingSeconds: Int?
+    public let activeStepRemainingFormatted: String?
+    public let activeTargetCadenceSPM: Int?
+
     public var tactileNudgeStatusLabel: String? {
         activeTactileCue?.stepLabel
     }
@@ -256,7 +313,18 @@ public struct PacingDisplayState: Sendable, Equatable {
         activeBlockBadge: String? = nil,
         activeBlockRemainingFormatted: String? = nil,
         activeTactileCue: ActiveTactileCue? = nil,
-        totalDistanceMeters: Double? = nil
+        totalDistanceMeters: Double? = nil,
+        segmentTitle: String? = nil,
+        segmentRemainingFormatted: String? = nil,
+        segmentRemainingSeconds: Int? = nil,
+        segmentIndexLabel: String? = nil,
+        nextSegmentLabel: String? = nil,
+        hrZoneSubtitle: String? = nil,
+        bannerText: String? = nil,
+        activeStepLabel: String? = nil,
+        activeStepRemainingSeconds: Int? = nil,
+        activeStepRemainingFormatted: String? = nil,
+        activeTargetCadenceSPM: Int? = nil
     ) {
         self.state = state
         self.targetPaceSecondsPerKm = targetPaceSecondsPerKm
@@ -288,6 +356,17 @@ public struct PacingDisplayState: Sendable, Equatable {
         self.activeBlockRemainingFormatted = activeBlockRemainingFormatted
         self.activeTactileCue = activeTactileCue
         self.totalDistanceMeters = totalDistanceMeters
+        self.segmentTitle = segmentTitle
+        self.segmentRemainingFormatted = segmentRemainingFormatted
+        self.segmentRemainingSeconds = segmentRemainingSeconds
+        self.segmentIndexLabel = segmentIndexLabel
+        self.nextSegmentLabel = nextSegmentLabel
+        self.hrZoneSubtitle = hrZoneSubtitle
+        self.bannerText = bannerText
+        self.activeStepLabel = activeStepLabel
+        self.activeStepRemainingSeconds = activeStepRemainingSeconds
+        self.activeStepRemainingFormatted = activeStepRemainingFormatted
+        self.activeTargetCadenceSPM = activeTargetCadenceSPM
     }
 }
 
@@ -492,8 +571,73 @@ extension PacingDisplayState {
     public static func initial(
         targetPaceSecondsPerKm: Int? = nil,
         adjustmentsEnabled: Bool = true,
-        targetCadenceSPM: Int? = nil
+        targetCadenceSPM: Int? = nil,
+        sessionPlan: SessionPlan? = nil
     ) -> PacingDisplayState {
+        if let plan = sessionPlan, let first = plan.segments.first {
+            let firstStep = (first.steps.first?.durationSeconds ?? 0) > 0 ? first.steps.first : nil
+            let firstStepCadence = firstStep?.targetCadenceSPM
+            let resolvedCadence = first.steps.isEmpty ? first.targetCadenceSPM : firstStepCadence
+            let activeStepLabel = firstStep?.label
+            let activeStepRemainingSeconds = firstStep?.durationSeconds
+            let activeStepRemainingFormatted = firstStep.map { AdaptivePacingCore.formatMinutesSeconds($0.durationSeconds) }
+            let activeTargetCadence = firstStep != nil ? firstStep?.targetCadenceSPM : resolvedCadence
+            let resolvedPace = AdaptivePacingCore.resolvePaceTargetSecondsPerKm(
+                for: first,
+                fallbackPace: targetPaceSecondsPerKm
+            )
+            let targetFormatted: String = {
+                guard let seconds = resolvedPace, seconds > 0 else { return "--:--" }
+                return "\(AdaptivePacingCore.formatMinutesSeconds(seconds)) /km"
+            }()
+            let targetCadFormatted = resolvedCadence.map { "\($0) SPM" } ?? "--"
+            let nextLabel: String? = {
+                guard plan.segments.count > 1 else { return nil }
+                let next = plan.segments[1]
+                let dur = SessionPlanCore.formatCompactDuration(seconds: next.durationSeconds)
+                return dur.isEmpty ? "Next: \(next.title)" : "Next: \(next.title) · \(dur)"
+            }()
+            return PacingDisplayState(
+                state: .tracking,
+                targetPaceSecondsPerKm: resolvedPace,
+                filteredPaceSecondsPerKm: nil,
+                filteredHeartRateBPM: nil,
+                deviation: .unknown,
+                refractorySecondsRemaining: 0,
+                lastReason: nil,
+                adjustmentsEnabled: adjustmentsEnabled,
+                targetPaceFormatted: targetFormatted,
+                filteredPaceFormatted: "--:--",
+                filteredHeartRateFormatted: "--",
+                deviationTitle: "--",
+                calibrationProgress: nil,
+                calibrationProgressFormatted: "--",
+                refractoryProgress: 0.0,
+                filteredCadenceSPM: nil,
+                filteredCadenceFormatted: "--",
+                targetCadenceSPM: resolvedCadence,
+                targetCadenceFormatted: targetCadFormatted,
+                isCalibrating: false,
+                elapsedTimeFormatted: "0:00",
+                paceGaugeNormalizedPosition: 0.5,
+                targetBandLowerNormalized: 0.42,
+                targetBandUpperNormalized: 0.58,
+                biometricStatusToken: .electricBlue,
+                biometricStatusLabel: "Locked In",
+                segmentTitle: first.title,
+                segmentRemainingFormatted: AdaptivePacingCore.formatMinutesSeconds(first.durationSeconds),
+                segmentRemainingSeconds: first.durationSeconds,
+                segmentIndexLabel: "1/\(plan.segments.count)",
+                nextSegmentLabel: nextLabel,
+                hrZoneSubtitle: AdaptivePacingCore.formatHRZoneSubtitle(for: first),
+                bannerText: nil,
+                activeStepLabel: activeStepLabel,
+                activeStepRemainingSeconds: activeStepRemainingSeconds,
+                activeStepRemainingFormatted: activeStepRemainingFormatted,
+                activeTargetCadenceSPM: activeTargetCadence
+            )
+        }
+
         let targetFormatted: String = {
             guard let seconds = targetPaceSecondsPerKm, seconds > 0 else { return "--:--" }
             return "\(AdaptivePacingCore.formatMinutesSeconds(seconds)) /km"
@@ -666,6 +810,8 @@ extension AdaptivePacingCore {
             }
         }()
 
+        let prescribedFields = makePrescribedDisplayFields()
+
         return PacingDisplayState(
             state: state,
             targetPaceSecondsPerKm: currentTargetPaceSecondsPerKm,
@@ -678,7 +824,13 @@ extension AdaptivePacingCore {
             targetPaceFormatted: formatPace(secondsPerKm: currentTargetPaceSecondsPerKm),
             filteredPaceFormatted: formatPace(secondsPerKm: filteredPace),
             filteredHeartRateFormatted: filteredHR.map { "\($0) BPM" } ?? "--",
-            deviationTitle: deviationTitle(for: deviation),
+            deviationTitle: Self.resolveDeviationTitle(
+                for: deviation,
+                location: location,
+                state: state,
+                activeBlock: activeBlock,
+                isEasyPrescribedStep: isInEasyOrRecoveryPrescribedStep
+            ),
             calibrationProgress: calProgress,
             calibrationProgressFormatted: calProgressStr,
             refractoryProgress: refractoryProg,
@@ -696,7 +848,33 @@ extension AdaptivePacingCore {
             activeBlockBadge: activeBlockBadgeTitle,
             activeBlockRemainingFormatted: activeBlock.remainingFormatted,
             activeTactileCue: metronomeRamp.activeCue,
-            totalDistanceMeters: latestTotalDistanceMeters
+            totalDistanceMeters: latestTotalDistanceMeters,
+            segmentTitle: prescribedFields.segmentTitle,
+            segmentRemainingFormatted: prescribedFields.segmentRemainingFormatted,
+            segmentRemainingSeconds: prescribedFields.segmentRemainingSeconds,
+            segmentIndexLabel: prescribedFields.segmentIndexLabel,
+            nextSegmentLabel: prescribedFields.nextSegmentLabel,
+            hrZoneSubtitle: prescribedFields.hrZoneSubtitle,
+            bannerText: prescribedFields.bannerText,
+            activeStepLabel: prescribedFields.activeStepLabel,
+            activeStepRemainingSeconds: prescribedFields.activeStepRemainingSeconds,
+            activeStepRemainingFormatted: prescribedFields.activeStepRemainingFormatted,
+            activeTargetCadenceSPM: prescribedFields.activeTargetCadenceSPM
+        )
+    }
+
+    /// Returns a display snapshot reflecting the current core state without ingesting a new tick.
+    public func currentDisplayState() -> PacingDisplayState {
+        let shortMeans = phaseScopedSpeedAndCadenceMeans()
+        let resolvedCadenceSPM = Self.resolveCadenceSPM(
+            shortCadenceMean: shortMeans.cadenceMean,
+            latestTickCadenceSPM: ringBuffer.latestTick?.cadenceSPM
+        )
+        return buildDisplayState(
+            speedEstimate: kalmanSpeed.currentEstimate,
+            hrEstimate: kalmanHR.currentEstimate,
+            shortSpeedMean: shortMeans.speedMean,
+            resolvedCadenceSPM: resolvedCadenceSPM
         )
     }
 
@@ -705,7 +883,22 @@ extension AdaptivePacingCore {
         return "\(AdaptivePacingCore.formatMinutesSeconds(seconds)) /km"
     }
 
-    private func deviationTitle(for deviation: PaceDeviation) -> String {
+    /// Resolves live pace-deviation badge text, suppressing speed deviation warnings indoors,
+    /// during active `.recover` protection, `.effortEase` / `.cooldownFloor` blocks, and easy/recovery steps.
+    internal static func resolveDeviationTitle(
+        for deviation: PaceDeviation,
+        location: PacingLocation,
+        state: PacingState,
+        activeBlock: AdaptiveBlockState,
+        isEasyPrescribedStep: Bool = false
+    ) -> String {
+        if location == .indoor
+            || state == .recover
+            || activeBlock.kind == .effortEase
+            || activeBlock.kind == .cooldownFloor
+            || isEasyPrescribedStep {
+            return ""
+        }
         switch deviation {
         case .onTarget: return "On Target"
         case .tooFast: return "Too Fast"

@@ -44,7 +44,8 @@ public final class PacingViewModel {
         events: [PacingEvent],
         display: PacingDisplayState,
         trackSnapshot: LiveTrackSnapshot? = nil,
-        trajectorySummary: LiveTrajectorySummary? = nil
+        trajectorySummary: LiveTrajectorySummary? = nil,
+        suppressFeedback: Bool = false
     ) {
         self.latestEvents = events
         self.displayState = display
@@ -54,14 +55,23 @@ public final class PacingViewModel {
         if let trajectorySummary {
             self.latestTrajectorySummary = trajectorySummary
         }
-        FeedbackDispatcher.shared.dispatch(events: events)
+        if !suppressFeedback {
+            FeedbackDispatcher.shared.dispatch(events: events)
+        }
     }
 
     /// Resets state for a new session.
-    public func reset(targetPaceSecondsPerKm: Int? = nil, adjustmentsEnabled: Bool = true) {
+    public func reset(
+        targetPaceSecondsPerKm: Int? = nil,
+        adjustmentsEnabled: Bool = true,
+        targetCadenceSPM: Int? = nil,
+        sessionPlan: SessionPlan? = nil
+    ) {
         self.displayState = .initial(
             targetPaceSecondsPerKm: targetPaceSecondsPerKm,
-            adjustmentsEnabled: adjustmentsEnabled
+            adjustmentsEnabled: adjustmentsEnabled,
+            targetCadenceSPM: targetCadenceSPM,
+            sessionPlan: sessionPlan
         )
         self.latestEvents = []
         self.isPaused = false

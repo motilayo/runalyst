@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import SwiftData
 import HealthKit
-import WorkoutKit
 import RunalystCore
 
 struct DashboardView: View {
@@ -18,9 +17,6 @@ struct DashboardView: View {
     @State private var selectedFilter: String?
 
     @AppStorage("dashboardTimeRange") private var timeRange: String = "7 Days"
-    @AppStorage("lastBaselineChangeTimestamp") private var lastBaselineChangeTimestamp: Double = 0
-    @AppStorage("lastWatchExportTimestamp") private var lastWatchExportTimestamp: Double = 0
-    @AppStorage("lastExportedDrillId") private var lastExportedDrillId: String = ""
 
     @AppStorage("cachedHeadline_7Day") private var cachedHeadline7Day: String = ""
     @AppStorage("cachedBody_7Day") private var cachedBody7Day: String = ""
@@ -437,17 +433,11 @@ struct DashboardView: View {
         .onChange(of: timeRange) {
             checkAndFetchInsight()
             refreshBaselineVO2Max()
-            lastBaselineChangeTimestamp = Date().timeIntervalSince1970
-            autoSyncStaleWatchDrillIfNeeded()
         }
         .onChange(of: trainingGoal) {
             checkAndFetchInsight()
             DailyTrainingStateStore.shared.invalidate()
             _ = currentDailyTrainingState
-        }
-        .onChange(of: minimumRunDistance) {
-            lastBaselineChangeTimestamp = Date().timeIntervalSince1970
-            autoSyncStaleWatchDrillIfNeeded()
         }
     }
 
@@ -618,41 +608,6 @@ struct DashboardView: View {
                 await MainActor.run {
                     self.isFetchingInsight = false
                 }
-            }
-        }
-    }
-
-    private func autoSyncStaleWatchDrillIfNeeded() {
-        guard !lastExportedDrillId.isEmpty else { return }
-        guard #available(iOS 17.0, *) else { return }
-        guard let baseCadence = canonicalAthleteBaselineCadence else { return }
-
-        let preRunId = PreRunDrillId(rawValue: lastExportedDrillId) ?? .rhythmIntervals
-        let template = DrillTemplate.template(for: preRunId)
-        let computedTarget = template.calculateTargetCadence(baseCadence)
-
-        Task {
-            let dto = DrillPrescriptionDTO(
-                title: template.title,
-                preRunDrillId: preRunId.rawValue,
-                purpose: template.defaultPurpose,
-                targetCadence: computedTarget,
-                previousCadence: baseCadence,
-                durationMinutes: preRunId.defaultDuration.rawValue,
-                isIndoor: UserDefaults.standard.bool(forKey: "preferredWorkoutIsIndoor")
-            )
-            await MainActor.run {
-                WatchCalibrationBridge.shared.publishDrillIntent(dto: dto)
-            }
-            do {
-                let bridge = WorkoutBridge()
-                await WorkoutScheduler.shared.removeAllWorkouts()
-                try await bridge.scheduleDrill(dto: dto)
-            } catch {
-                // WorkoutScheduler may fail on simulator or before Watch WorkoutKit authorization while bridge intent was published.
-            }
-            await MainActor.run {
-                self.lastWatchExportTimestamp = Date().timeIntervalSince1970
             }
         }
     }
@@ -934,6 +889,12 @@ struct DashboardView: View {
                     }
                 }
                 if ProcessInfo.processInfo.environment["RUNALYST_PREVIEW_SCREEN"] == nil {
+                    #if DEBUG
+                    if WindTunnelPhoneDriver.isActive {
+                        refreshBaselineVO2Max()
+                        return
+                    }
+                    #endif
                     do {
                         if !hasCheckedHealthAuthorization {
                             hasCheckedHealthAuthorization = true

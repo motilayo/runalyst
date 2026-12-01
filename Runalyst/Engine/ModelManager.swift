@@ -1,5 +1,6 @@
-import Foundation
 import CoreML
+import Foundation
+import RunalystCore
 
 /// Epistemic provenance of a workout classification.
 enum ClassificationProvenance: String, Codable, Sendable {
@@ -157,9 +158,14 @@ actor ModelManager {
                 }
                 // 2. Intermittent Gate:
                 // If signal grammar proves the workout is intermittent (Rule A: >= 3 cycles, or Rule B: 2 cycles short set):
+                // Guard indoor steady-variance runs against false deterministic Intervals promotion when contrast < 45 s/km.
                 else if weightedClass == "Intervals" || weightedClass == "Fartlek" || weightedClass == "Pyramids" {
-                    targetClass = weightedClass
-                    isDeterministic = true
+                    let avgContrast = cycles.isEmpty ? 0.0 : (cycles.map { $0.recoveryPace - $0.workPace }.reduce(0.0, +) / Double(cycles.count))
+                    let suppressIndoorOverride = isIndoor && weightedClass == "Intervals" && cv < 0.11 && avgContrast < 45.0
+                    if !suppressIndoorOverride {
+                        targetClass = weightedClass
+                        isDeterministic = true
+                    }
                 }
                 // 3. Environmental & Topographic Override (Bidirectional & Indoor aware):
                 // Urban Traffic and Hill Repeats can NEVER occur indoors on a treadmill.
@@ -185,16 +191,15 @@ actor ModelManager {
                     probabilities[targetClass] = 1.0
                     isReviewRequired = false
                 } else {
-                    let maxProb = probabilities.values.max() ?? 0.0
-                    finalConfidence = maxProb
-                    if maxProb < 0.75 {
-                        targetClass = "Mixed Effort (Review)"
-                        provenance = .needsReview
-                        isReviewRequired = true
-                    } else {
-                        provenance = .inferred
-                        isReviewRequired = false
-                    }
+                    let resolution = RunClassifierCore.resolveConfidenceGate(
+                        probabilities: probabilities,
+                        percentZone4: percentZone4,
+                        paceCV: cv
+                    )
+                    targetClass = resolution.resolvedLabel
+                    finalConfidence = resolution.effectiveConfidence
+                    provenance = resolution.isReviewRequired ? .needsReview : .inferred
+                    isReviewRequired = resolution.isReviewRequired
                 }
 
                 return ClassificationResult(

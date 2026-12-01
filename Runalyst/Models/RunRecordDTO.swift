@@ -33,6 +33,7 @@ struct RunRecordDTO: Sendable {
     let ambientTemperatureCelsius: Double?
     let ambientHumidity: Double?
     let classificationProvenanceRaw: String?
+    let primerSegmentEndOffsetSeconds: Double?
 
     var classificationProvenance: ClassificationProvenance? {
         guard let raw = classificationProvenanceRaw else { return nil }
@@ -71,7 +72,8 @@ struct RunRecordDTO: Sendable {
         runSignatureData: Data? = nil,
         ambientTemperatureCelsius: Double? = nil,
         ambientHumidity: Double? = nil,
-        classificationProvenanceRaw: String? = nil
+        classificationProvenanceRaw: String? = nil,
+        primerSegmentEndOffsetSeconds: Double? = nil
     ) {
         self.hkWorkoutID = hkWorkoutID
         self.date = date
@@ -105,6 +107,7 @@ struct RunRecordDTO: Sendable {
         self.ambientTemperatureCelsius = ambientTemperatureCelsius
         self.ambientHumidity = ambientHumidity
         self.classificationProvenanceRaw = classificationProvenanceRaw
+        self.primerSegmentEndOffsetSeconds = primerSegmentEndOffsetSeconds
     }
 
     /// Evaluates whether active running heart rate is implausibly low (e.g. < 85 BPM during active running > 5 min).

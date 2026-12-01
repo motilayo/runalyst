@@ -1,6 +1,6 @@
 import SwiftUI
 import SwiftData
-import WorkoutKit
+import RunalystCore
 
 /// Dedicated "Workouts" Tab View.
 /// Mirrors the visual architecture of the user mental model and blueprint mockups:
@@ -62,19 +62,25 @@ struct WorkoutsView: View {
 
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
+                DailyTrainingStateStore.shared.invalidate()
+
                 let syncTask = Task {
                     if let onSync {
                         await onSync(false)
                     }
                 }
                 _ = await syncTask.value
+
+                refreshDailyStateAndPublishContext()
             }
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("Workouts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .sheet(isPresented: $showingUserProfile) {
+            .sheet(isPresented: $showingUserProfile, onDismiss: {
+                _ = dailyState
+            }) {
                 UserProfileView()
             }
             .sheet(isPresented: $showingDrillsLibrary) {
@@ -96,11 +102,10 @@ struct WorkoutsView: View {
             .sheet(item: $activeReadoutItem) { item in
                 DrillInterstitialReadoutView(
                     readout: item.readout,
-                    workoutPlan: item.plan,
                     prescriptionDTO: item.dto,
-                    onCommitToWatch: { _, dto in
+                    onCommitToWatch: { dto in
                         let envLabel = (dto.isIndoor ?? preferredWorkoutIsIndoor) ? "Indoor" : "Outdoor"
-                        watchExportSuccessMessage = "\(dto.title) (\(envLabel)) scheduled to Apple Watch."
+                        watchExportSuccessMessage = "\(dto.title) (\(envLabel)) started on Apple Watch."
                         showingExportAlert = true
                     }
                 )
@@ -179,7 +184,7 @@ struct WorkoutsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(allRunsToday) { snap in
-                    let targetRun = runRecords.first(where: { $0.id == snap.id })
+                    let targetRun = runRecords.first(where: { $0.id == (snap.sourceRunRecordID ?? snap.id) })
 
                     Button {
                         if let targetRun {
@@ -310,8 +315,29 @@ struct WorkoutsView: View {
             },
             onPreviewMainRun: {
                 openMainRunReadout(for: session)
+            },
+            onStartTodaySession: {
+                await startTodaySessionOnWatch()
             }
         )
+    }
+
+    private func startTodaySessionOnWatch() async -> LaunchWatchResult {
+        let profile = RunnerProfile.compute(from: runRecords, trainingGoal: trainingGoal)
+        let state = SessionSynthesisEngine.republishTodaySessionPlan(
+            runRecords: runRecords,
+            activeGoal: trainingGoal,
+            experienceLevel: profile.experienceLevel,
+            useMetric: useMetricSystem,
+            userHeightCm: profile.userHeightCm,
+            isIndoorPreferred: preferredWorkoutIsIndoor
+        )
+
+        guard case .preRun(let todaySession) = state, !todaySession.isRestDay else {
+            return .failed("No active training session scheduled for today.")
+        }
+
+        return await WatchCalibrationBridge.shared.launchWatchWorkout(isIndoor: preferredWorkoutIsIndoor)
     }
 
     // MARK: - Runs & Drills Library Discovery Banner
@@ -384,7 +410,14 @@ struct WorkoutsView: View {
             title: session.sessionTitle,
             preRunDrillId: mainDrillId.rawValue,
             purpose: session.groundedRationale,
-            targetCadence: mainDrillId.isHeartRateTargeted ? nil : "\(session.cadenceFloor)-\(session.cadenceFloor + 6)",
+            targetCadence: mainDrillId.isHeartRateTargeted
+                ? nil
+                : SessionSynthesisCore.targetCadenceBand(
+                    for: .strides,
+                    isAcuteFatigue: false,
+                    isDeload: false,
+                    baseCadence: session.cadenceFloor
+                ),
             previousCadence: session.athleteBaselineCadence ?? session.cadenceFloor,
             durationMinutes: session.mainRunDurationMinutes,
             hapticMode: "On",
@@ -399,5 +432,18 @@ struct WorkoutsView: View {
 
     private func microcycleSection(microcycle: [MicrocycleDay]) -> some View {
         UpcomingScheduleCardView(microcycle: microcycle)
+    }
+
+    private func refreshDailyStateAndPublishContext() {
+        DailyTrainingStateStore.shared.invalidate()
+        let profile = RunnerProfile.compute(from: runRecords, trainingGoal: trainingGoal)
+        _ = WatchCalibrationBridge.shared.republishTodaySessionPlan(
+            runs: runRecords,
+            activeGoal: trainingGoal,
+            experienceLevel: profile.experienceLevel,
+            useMetric: useMetricSystem,
+            userHeightCm: profile.userHeightCm,
+            isIndoorPreferred: preferredWorkoutIsIndoor
+        )
     }
 }

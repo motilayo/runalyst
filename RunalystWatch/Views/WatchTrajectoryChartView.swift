@@ -132,16 +132,35 @@ public struct WatchTrajectoryChartView: View {
                 )
             }
 
-            // Electric Blue Pace Trace
+            // Electric Blue Pace Trace + subtle vertical area fill
             var pacePath = Path()
+            var paceFillPath = Path()
             for (index, point) in points.enumerated() {
                 let x = xPosition(for: index)
                 let y = yPosition(for: CGFloat(point.paceNormalizedY))
                 if index == 0 {
                     pacePath.move(to: CGPoint(x: x, y: y))
+                    paceFillPath.move(to: CGPoint(x: x, y: size.height))
+                    paceFillPath.addLine(to: CGPoint(x: x, y: y))
                 } else {
                     pacePath.addLine(to: CGPoint(x: x, y: y))
+                    paceFillPath.addLine(to: CGPoint(x: x, y: y))
                 }
+            }
+            if count > 0 {
+                paceFillPath.addLine(to: CGPoint(x: xPosition(for: count - 1), y: size.height))
+                paceFillPath.closeSubpath()
+                context.fill(
+                    paceFillPath,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            WatchColor.pace.opacity(0.20),
+                            WatchColor.pace.opacity(0.01)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: insetY),
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
+                )
             }
             context.stroke(
                 pacePath,
@@ -149,12 +168,8 @@ public struct WatchTrajectoryChartView: View {
                 style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
             )
         }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
+        .background(Color.white.opacity(0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Recent Lap Splits
@@ -167,7 +182,7 @@ public struct WatchTrajectoryChartView: View {
                 }
             } else {
                 Text("Laps appear as completed")
-                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 5)
@@ -180,21 +195,17 @@ public struct WatchTrajectoryChartView: View {
         let tint = split.onTarget ? WatchColor.cadence : Color.secondary
         return HStack(spacing: 2) {
             Text("L\(split.lapNumber)")
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
                 .foregroundStyle(.secondary)
 
             Text(split.splitFormatted)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(tint)
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 5)
         .padding(.vertical, 5)
-        .background(split.onTarget ? WatchColor.cadence.opacity(0.12) : Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(split.onTarget ? WatchColor.cadence.opacity(0.30) : Color.white.opacity(0.08), lineWidth: 0.5)
-        )
+        .background(split.onTarget ? WatchColor.cadence.opacity(0.14) : Color.white.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

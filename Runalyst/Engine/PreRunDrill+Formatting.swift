@@ -1,4 +1,5 @@
 import Foundation
+import RunalystCore
 import SwiftUI
 
 extension PreRunDrill {
@@ -61,145 +62,65 @@ extension PreRunDrill {
     }
 
     func workString(for customDuration: DrillDuration) -> String {
-        switch id {
-        case .cadencePyramids:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 20 sec work"
-            case .tenMinutes: return "4 x 30 sec work"
-            case .fifteenMinutes: return "4 x 1 min work"
-            case .twentyMinutes: return "4 x 90 sec work"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "6 x 90 sec work"
-            }
-        case .rhythmIntervals:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 20 sec work"
-            case .tenMinutes: return "4 x 30 sec work"
-            case .fifteenMinutes: return "5 x 45 sec work"
-            case .twentyMinutes: return "6 x 45 sec work"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "6 x 90 sec work"
-            }
-        case .tempoSurges:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 30 sec work"
-            case .tenMinutes: return "4 x 30 sec work"
-            case .fifteenMinutes: return "3 x 2 min work"
-            case .twentyMinutes: return "4 x 90 sec work"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "4 x 3 min work"
-            }
-        case .strides:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 15 sec strides"
-            case .tenMinutes: return "4 x 15 sec strides"
-            case .fifteenMinutes: return "6 x 20 sec strides"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "8 x 30 sec strides"
-            }
-        case .neuromuscularPrimer:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 15 sec work"
-            case .tenMinutes: return "4 x 20 sec work"
-            case .fifteenMinutes: return "5 x 30 sec work"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "6 x 45 sec work"
-            }
-        case .aerobicFlush:
-            return "\(customDuration.rawValue) min steady"
-        case .fartlekPrimer:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 30 sec work"
-            case .tenMinutes: return "4 x 45 sec work"
-            case .fifteenMinutes: return "5 x 1 min work"
-            case .twentyMinutes: return "6 x 1 min work"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "6 x 2 min work"
-            }
-        case .hillBounds:
-            switch customDuration {
-            case .fiveMinutes: return "3 x 15 sec work"
-            case .tenMinutes: return "4 x 20 sec work"
-            case .fifteenMinutes: return "5 x 30 sec work"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "6 x 45 sec work"
-            }
-        case .recoveryJog:
-            return "\(customDuration.rawValue) min easy"
-        case .zone2Run:
-            return "\(customDuration.rawValue) min Zone 2 steady"
-        }
+        let sched = DrillScheduleCore.schedule(
+            for: id.rawValue,
+            durationMinutes: customDuration.rawValue,
+            readinessState: "productive",
+            isIndoor: isIndoor
+        )
+        return formatWorkString(from: sched, durationMinutes: customDuration.rawValue)
     }
 
     func recoveryString(for customDuration: DrillDuration) -> String {
-        switch id {
-        case .cadencePyramids:
-            switch customDuration {
-            case .fiveMinutes: return "30 sec walk recovery"
-            case .tenMinutes: return "45 sec walk recovery"
-            case .fifteenMinutes: return "90 sec walk recovery"
-            case .twentyMinutes: return "90 sec walk recovery"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "2 min walk recovery"
-            }
-        case .rhythmIntervals:
-            switch customDuration {
-            case .fiveMinutes: return "30 sec easy jog recovery"
-            case .tenMinutes: return "45 sec easy jog recovery"
-            case .fifteenMinutes: return "75 sec easy jog recovery"
-            case .twentyMinutes: return "75 sec easy jog recovery"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "2 min easy jog recovery"
-            }
-        case .tempoSurges:
-            switch customDuration {
-            case .fiveMinutes: return "45 sec walk recovery"
-            case .tenMinutes: return "60 sec walk recovery"
-            case .fifteenMinutes: return "2 min walk recovery"
-            case .twentyMinutes: return "2 min walk recovery"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "3 min walk recovery"
-            }
-        case .strides:
-            switch customDuration {
-            case .fiveMinutes: return "45 sec walk recovery"
-            case .tenMinutes: return "45 sec walk recovery"
-            case .fifteenMinutes: return "60 sec walk recovery"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "90 sec walk recovery"
-            }
-        case .neuromuscularPrimer:
-            switch customDuration {
-            case .fiveMinutes: return "30 sec walk recovery"
-            case .tenMinutes: return "40 sec walk recovery"
-            case .fifteenMinutes: return "60 sec walk recovery"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "90 sec walk recovery"
-            }
-        case .aerobicFlush:
-            return "No intervals"
-        case .fartlekPrimer:
-            switch customDuration {
-            case .fiveMinutes: return "30 sec easy recovery"
-            case .tenMinutes: return "45 sec easy recovery"
-            case .fifteenMinutes: return "1 min easy recovery"
-            case .twentyMinutes: return "1 min easy recovery"
-            case .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "2 min easy recovery"
-            }
-        case .hillBounds:
-            switch customDuration {
-            case .fiveMinutes: return "30 sec walk recovery"
-            case .tenMinutes: return "40 sec walk recovery"
-            case .fifteenMinutes: return "60 sec walk recovery"
-            case .twentyMinutes, .thirtyMinutes, .thirtyFiveMinutes, .fortyMinutes, .fiftyMinutes: return "90 sec walk recovery"
-            }
-        case .recoveryJog:
-            return "No intervals"
-        case .zone2Run:
-            return "No intervals"
-        }
+        let sched = DrillScheduleCore.schedule(
+            for: id.rawValue,
+            durationMinutes: customDuration.rawValue,
+            readinessState: "productive",
+            isIndoor: isIndoor
+        )
+        return formatRecoveryString(from: sched)
     }
 
     var defaultWorkString: String {
-        let base = workString(for: duration)
-        guard let adapted = readinessAdjustedIntervalSpec else { return base }
-        let suffix = base.split(separator: " ").dropFirst(4).joined(separator: " ")
-        return "\(adapted.iterations) x \(Self.formatShortDuration(adapted.workSeconds)) \(suffix)"
+        formatWorkString(from: coreSchedule, durationMinutes: duration.rawValue)
     }
 
     var defaultRecoveryString: String {
-        let base = recoveryString(for: duration)
-        guard let adapted = readinessAdjustedIntervalSpec, let recovery = adapted.recoverySeconds else { return base }
-        let suffix = base.split(separator: " ").dropFirst(2).joined(separator: " ")
-        return "\(Self.formatShortDuration(recovery)) \(suffix)"
+        formatRecoveryString(from: coreSchedule)
+    }
+
+    private func formatWorkString(from sched: DrillScheduleCore, durationMinutes: Int) -> String {
+        switch id {
+        case .aerobicFlush:
+            return "\(durationMinutes) min steady"
+        case .recoveryJog:
+            return "\(durationMinutes) min easy"
+        case .zone2Run:
+            return "\(durationMinutes) min Zone 2 steady"
+        default:
+            let workSec = Int(sched.workSeconds)
+            let durStr = workSec == 60 ? "1 min" : Self.formatShortDuration(workSec)
+            let unit = id == .strides ? "strides" : "work"
+            let rampSuffix = sched.rampLeadInSeconds > 0 ? " (+\(sched.rampLeadInSeconds)s ramp)" : ""
+            return "\(sched.iterations) x \(durStr) \(unit)\(rampSuffix)"
+        }
+    }
+
+    private func formatRecoveryString(from sched: DrillScheduleCore) -> String {
+        guard sched.recoverySeconds > 0 else {
+            return "No intervals"
+        }
+        let recSec = Int(sched.recoverySeconds)
+        let durStr = (id == .fartlekPrimer && recSec == 60) ? "1 min" : Self.formatShortDuration(recSec)
+        let mode: String
+        if sched.isWalkRecovery {
+            mode = "walk recovery"
+        } else if id == .fartlekPrimer && !sched.isIndoor {
+            mode = "easy recovery"
+        } else {
+            mode = "easy jog recovery"
+        }
+        return "\(durStr) \(mode)"
     }
 
     static func formatShortDuration(_ seconds: Int) -> String {
@@ -221,28 +142,7 @@ extension PreRunDrill {
 
     /// Structured plain-English phase summary line (e.g. "5m in • 20m steady • 5m out" or "2m in • 4x (30s / 45s) • 3m out").
     var structureSummary: String {
-        let phases = generatePhases()
-        let warmup = phases.first(where: { $0.kind == .warmup })?.durationSeconds ?? 0
-        let cooldown = phases.first(where: { $0.kind == .cooldown })?.durationSeconds ?? 0
-        let workReps = phases.filter { $0.kind == .work }
-        let repCount = workReps.count
-        let repWorkDuration = workReps.first?.durationSeconds ?? 0
-        let repRecDuration = phases.first(where: { if case .recovery = $0.kind { return true } else { return false } })?.durationSeconds ?? 0
-
-        var parts: [String] = []
-        if warmup > 0 { parts.append("\(warmup / 60)m in") }
-        if repCount > 0 {
-            if repRecDuration > 0 {
-                parts.append("\(repCount)x (\(repWorkDuration)s / \(repRecDuration)s)")
-            } else {
-                parts.append("\(repCount)x \(repWorkDuration)s")
-            }
-        } else if let steadyPhase = phases.first(where: { $0.kind == .steady }) {
-            let steadyMinutes = steadyPhase.durationSeconds / 60
-            parts.append("\(steadyMinutes)m steady")
-        }
-        if cooldown > 0 { parts.append("\(cooldown / 60)m out") }
-        return parts.joined(separator: " • ")
+        coreSchedule.preciseStructureSummary
     }
 
     /// Punchy work representation suitable for compact 2x2 metric cells (e.g. "4x 30s", "Zone 2 Base").

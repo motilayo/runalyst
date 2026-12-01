@@ -1,6 +1,5 @@
 import SwiftData
 import SwiftUI
-import WorkoutKit
 
 struct DrillDeckView: View {
     var drills: [DrillRecommendation]
@@ -79,8 +78,6 @@ struct DrillCardView: View {
     @Binding var activeCardIndex: Int
     @Query(sort: \RunRecord.date, order: .reverse) private var runRecords: [RunRecord]
     @State private var activeReadoutItem: ActiveDrillReadoutItem?
-    @AppStorage("lastWatchExportTimestamp") private var lastWatchExportTimestamp: Double = 0
-    @AppStorage("lastExportedDrillId") private var lastExportedDrillId: String = ""
 
     private var resolvedPreRunId: PreRunDrillId {
         if let raw = drill.preRunDrillId, let id = PreRunDrillId(rawValue: raw) {
@@ -337,12 +334,7 @@ struct DrillCardView: View {
         .sheet(item: $activeReadoutItem) { item in
             DrillInterstitialReadoutView(
                 readout: item.readout,
-                workoutPlan: item.plan,
-                prescriptionDTO: item.dto,
-                onCommitToWatch: { _, dto in
-                    self.lastWatchExportTimestamp = Date().timeIntervalSince1970
-                    self.lastExportedDrillId = dto.preRunDrillId ?? ""
-                }
+                prescriptionDTO: item.dto
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)

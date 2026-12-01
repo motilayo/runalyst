@@ -32,9 +32,14 @@ extension AdaptivePacingCore {
 
     private func evaluateEffortOnTargetForEntrainer(hrEstimate: Double?) -> Bool {
         guard let cue = metronomeRamp.activeCue else { return false }
-        let ceilingBPM: Double = (intent.intent == .recovery || intent.subjectiveDistress)
-            ? 0.78 * profile.maxHR
-            : configuration.hrCeilingFraction * profile.maxHR
+        let ceilingBPM: Double = {
+            if sessionPlanCursor != nil, let planCeiling = targetHRZoneCeilingBPM {
+                return Double(planCeiling)
+            }
+            return (intent.intent == .recovery || intent.subjectiveDistress)
+                ? 0.78 * profile.maxHR
+                : configuration.hrCeilingFraction * profile.maxHR
+        }()
 
         switch cue.mode {
         case .effortDown:
@@ -53,30 +58,12 @@ extension AdaptivePacingCore {
         }
     }
 
-    private func isIndoorEffortAndCadenceHealthy(resolvedCadenceSPM: Int?) -> Bool {
-        let ceilingBPM: Double = (intent.intent == .recovery || intent.subjectiveDistress)
-            ? 0.78 * profile.maxHR
-            : configuration.hrCeilingFraction * profile.maxHR
-        guard let hr = kalmanHR.currentEstimate ?? ringBuffer.latestTick?.heartRateBPM,
-              hr < ceilingBPM else {
-            return false
-        }
-        guard let cadence = resolvedCadenceSPM,
-              cadence >= configuration.cadenceFloorSPM else {
-            return false
-        }
-        if let targetCadence = currentTargetCadenceSPM {
-            return Double(cadence) >= Double(targetCadence) - configuration.cadenceDriftThresholdSPM
-        }
-        return true
-    }
-
     /// Evaluates RECOVER and SURGE triggers on the 10 s evaluation cycle.
     internal mutating func evaluateAdjustmentTriggers(
         filteredHR: Double?,
         resolvedCadenceSPM: Int?
     ) -> PacingEvent? {
-        guard refractorySecondsRemaining == 0 else {
+        guard refractorySecondsRemaining == 0, !isInPrimerSegment else {
             return nil
         }
 
@@ -155,8 +142,22 @@ extension AdaptivePacingCore {
         // 1. Tick down cooldown if active
         paceDriftCooldownRemainingSeconds = max(0, paceDriftCooldownRemainingSeconds - 1)
 
-        // Indoor reliability: suppress outdoor-offset pace drift nudges when HR and IMU cadence are healthy
-        if location == .indoor, isIndoorEffortAndCadenceHealthy(resolvedCadenceSPM: resolvedCadenceSPM) {
+        // Allow per-segment 15s settle window for prescribed segments before evaluating pace drift
+        if isCadenceDriftGatedBySegmentSettle {
+            paceDriftContinuousSeconds = 0.0
+            paceDriftDeviation = .onTarget
+            return nil
+        }
+
+        // Suppress pace-deviation alerts during prescribed Warm-up, Recovery, Cool-down, or Ramp steps
+        if isInEasyOrRecoveryPrescribedStep {
+            paceDriftContinuousSeconds = 0.0
+            paceDriftDeviation = .onTarget
+            return nil
+        }
+
+        // Indoor reliability: suppress pace-only drift nudges indoors while keeping cadence and HR cues active
+        if location == .indoor {
             paceDriftContinuousSeconds = 0.0
             paceDriftDeviation = .onTarget
             return nil
@@ -220,15 +221,37 @@ extension AdaptivePacingCore {
         // 1. Decrement cooldown if active
         cadenceDriftCooldownRemainingSeconds = max(0, cadenceDriftCooldownRemainingSeconds - 1)
 
-        // 2. Check short-window cadence stats
-        guard let currentCadence = resolvedCadenceSPM, let targetCadence = currentTargetCadenceSPM else {
+        // 1b. Per-segment 15s settle window for attached SessionPlan
+        if isCadenceDriftGatedBySegmentSettle {
             cadenceDriftContinuousSeconds = 0.0
+            cadenceNilGapSeconds = 0.0
             return nil
         }
 
+        // 2. Resolve active cadence target (never enforce global floor during nil-cadence primer steps)
+        let fallbackTargetCadence: Int? = (sessionPlanCursor == nil || isMainRunOrPostMainRunSession)
+            ? configuration.cadenceFloorSPM
+            : nil
+        guard let targetCadence = currentTargetCadenceSPM ?? fallbackTargetCadence else {
+            cadenceDriftContinuousSeconds = 0.0
+            cadenceNilGapSeconds = 0.0
+            return nil
+        }
+
+        // 2b. Check short-window cadence stats; tolerate brief 1-3s pedometer dropouts
+        guard let currentCadence = resolvedCadenceSPM else {
+            cadenceNilGapSeconds += 1.0
+            if cadenceNilGapSeconds > 3.0 {
+                cadenceDriftContinuousSeconds = 0.0
+            }
+            return nil
+        }
+        cadenceNilGapSeconds = 0.0
+
         // 3. Evaluate threshold or floor violation
         let isBelowThreshold = Double(currentCadence) < Double(targetCadence) - configuration.cadenceDriftThresholdSPM
-        let isBelowFloor = currentCadence < configuration.cadenceFloorSPM
+        let shouldEnforceGlobalFloor = (sessionPlanCursor == nil) || (targetCadence >= configuration.cadenceFloorSPM)
+        let isBelowFloor = shouldEnforceGlobalFloor && (currentCadence < configuration.cadenceFloorSPM)
 
         if isBelowThreshold || isBelowFloor {
             cadenceDriftContinuousSeconds += 1.0
@@ -261,6 +284,24 @@ extension AdaptivePacingCore {
         }
 
         return nil
+    }
+
+    /// Accumulates unpaused running cadence samples (>= 130 SPM) for debrief accuracy.
+    internal mutating func recordRunningCadenceSample(_ rawCadence: Double?, isMainRun: Bool) {
+        guard let cadence = rawCadence, cadence >= 130.0 else { return }
+        runningCadenceSum += cadence
+        runningCadenceSampleCount += 1
+        if isMainRun {
+            mainRunCadenceSum += cadence
+            mainRunCadenceCount += 1
+        }
+        if solidCadenceUntilDistanceMeters == nil {
+            preCadenceDropSum += cadence
+            preCadenceDropCount += 1
+        } else {
+            postCadenceDropSum += cadence
+            postCadenceDropCount += 1
+        }
     }
 
     // MARK: - Private Trigger Implementations
