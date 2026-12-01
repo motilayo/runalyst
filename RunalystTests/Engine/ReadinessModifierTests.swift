@@ -1,10 +1,17 @@
 import XCTest
 @testable import Runalyst
-#if canImport(WorkoutKit)
-import WorkoutKit
-#endif
 
 final class ReadinessModifierTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "preferredWorkoutIsIndoor")
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "preferredWorkoutIsIndoor")
+        super.tearDown()
+    }
 
     // MARK: - Helper Factory
 

@@ -13,6 +13,7 @@ struct WorkoutPhase: Identifiable, Sendable, Equatable {
 
     enum Kind: Sendable, Equatable {
         case warmup
+        case rampUp
         case work
         case recovery(isWalk: Bool)
         case cooldown
@@ -21,6 +22,7 @@ struct WorkoutPhase: Identifiable, Sendable, Equatable {
         init(core: DrillPhaseKindCore) {
             switch core {
             case .warmup: self = .warmup
+            case .rampUp: self = .rampUp
             case .work: self = .work
             case .recovery(let isWalk): self = .recovery(isWalk: isWalk)
             case .steady: self = .steady
@@ -35,6 +37,9 @@ struct WorkoutPhase: Identifiable, Sendable, Equatable {
             case .warmup:
                 // Mint Green - matches Apple Health and high contrast in dark/light mode
                 return Color(red: 0.0, green: 0.80, blue: 0.65)
+            case .rampUp:
+                // Distinct Amber - treadmill belt speed ramp-up lead-in
+                return Color(red: 1.0, green: 0.78, blue: 0.15)
             case .work:
                 // Vivid Orange - high energy effort intervals
                 return Color(red: 1.0, green: 0.58, blue: 0.0)

@@ -80,7 +80,7 @@ public struct CheckReadinessIntent: AppIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
+    public func perform() async throws -> some IntentResult & ReturnsValue<String> & ShowsSnippetView {
         let isFatigued = UserDefaults.standard.bool(forKey: "subjectiveFatigueOverrideToday")
         let cachedHeadline = UserDefaults.standard.string(forKey: "cachedMacroHeadline")
 
@@ -96,7 +96,6 @@ public struct CheckReadinessIntent: AppIntent {
 
         return .result(
             value: statusTitle,
-            dialog: IntentDialog(stringLiteral: summaryText),
             view: ReadinessSiriSnippetView(
                 statusTitle: statusTitle,
                 summaryText: summaryText,
@@ -114,19 +113,52 @@ public struct GetPrescribedWorkoutIntent: AppIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
+    public func perform() async throws -> some IntentResult & ReturnsValue<String> & ShowsSnippetView {
         let isFatigued = UserDefaults.standard.bool(forKey: "subjectiveFatigueOverrideToday")
+        if isFatigued {
+            let flush = DrillScheduleCore.schedule(
+                for: "aerobic_flush",
+                durationMinutes: 15,
+                readinessState: "acutefatigue"
+            )
+            return .result(
+                value: "Zone 1 Recovery",
+                view: PrescribedWorkoutSiriSnippetView(
+                    title: "Zone 1 Recovery",
+                    duration: flush.formattedTotalDuration,
+                    cadenceBand: "Recovery Flush",
+                    structureSummary: "Subjective fatigue override active — keep effort conversational."
+                )
+            )
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        let todayDay = AthleteCalibrationCore.formatDayString(date: Date(), calendar: calendar)
+
+        if let data = RunalystAppGroup.userDefaults.data(forKey: DailyTrainingStateStore.prescribedShortcutDefaultsKey)
+            ?? UserDefaults.standard.data(forKey: DailyTrainingStateStore.prescribedShortcutDefaultsKey),
+           let cached = try? JSONDecoder().decode(DailyTrainingStateStore.CachedPrescribedShortcut.self, from: data),
+           cached.validForDay == todayDay {
+            return .result(
+                value: cached.title,
+                view: PrescribedWorkoutSiriSnippetView(
+                    title: cached.title,
+                    duration: cached.duration,
+                    cadenceBand: cached.cadenceBand,
+                    structureSummary: cached.structureSummary
+                )
+            )
+        }
+
         let schedule = DrillScheduleCore.schedule(
             for: "cadence_pyramids",
             durationMinutes: 10,
-            readinessState: isFatigued ? "acutefatigue" : "productive"
+            readinessState: "productive"
         )
-
-        let dialogText = "Today's prescribed session is \(schedule.displayName) (\(schedule.formattedTotalDuration)): \(schedule.preciseStructureSummary)."
 
         return .result(
             value: schedule.displayName,
-            dialog: IntentDialog(stringLiteral: dialogText),
             view: PrescribedWorkoutSiriSnippetView(
                 title: schedule.displayName,
                 duration: schedule.formattedTotalDuration,

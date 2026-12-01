@@ -2,6 +2,32 @@ import Foundation
 
 // MARK: - Watch Companion Pre-Run Presentation
 
+/// Pre-rendered presentation snapshot for Watch pre-run companion cards.
+public struct WatchCompanionPresentation: Sendable, Equatable {
+    public let eyebrowLabel: String
+    public let headlineTitle: String
+    public let subtitle: String
+    public let primaryButtonTitle: String
+    public let isTodayCompleted: Bool
+    public let showsTargetStrip: Bool
+
+    public init(
+        eyebrowLabel: String,
+        headlineTitle: String,
+        subtitle: String,
+        primaryButtonTitle: String,
+        isTodayCompleted: Bool = false,
+        showsTargetStrip: Bool = true
+    ) {
+        self.eyebrowLabel = eyebrowLabel
+        self.headlineTitle = headlineTitle
+        self.subtitle = subtitle
+        self.primaryButtonTitle = primaryButtonTitle
+        self.isTodayCompleted = isTodayCompleted
+        self.showsTargetStrip = showsTargetStrip
+    }
+}
+
 extension WatchResolvedSessionConfig {
 
     /// Sync status badge summarizing whether today's intent is planned for today, uses a local calibrated profile, or standalone defaults.
@@ -15,8 +41,11 @@ extension WatchResolvedSessionConfig {
         return "CALIBRATED PROFILE"
     }
 
-    /// Header pill distinguishing prescribed drills, iPhone-synced daily sessions, and standalone adaptive runs.
+    /// Header pill distinguishing completed sessions, prescribed drills, iPhone-synced daily sessions, and standalone adaptive runs.
     public var sessionHeaderBadgeText: String {
+        if isTodayCompleted {
+            return "SESSION COMPLETE"
+        }
         if hasPrescribedDrill {
             return "PRESCRIBED DRILL"
         }
@@ -28,6 +57,9 @@ extension WatchResolvedSessionConfig {
 
     /// Primary human-readable title for the active watch pre-run card.
     public var sessionTitle: String {
+        if isTodayCompleted {
+            return "Session Complete"
+        }
         if hasPrescribedDrill {
             return prescribedDrillTitle ?? "Prescribed Drill"
         }
@@ -50,8 +82,11 @@ extension WatchResolvedSessionConfig {
         }
     }
 
-    /// Concise coaching subtitle explaining the physiological focus of the resolved session.
+    /// Concise coaching subtitle explaining the physiological focus or completion summary of the resolved session.
     public var sessionSubtitle: String {
+        if isTodayCompleted {
+            return completedSummaryLabel ?? "Today's run is logged."
+        }
         if hasPrescribedDrill {
             return "Pre-run neuromuscular primer"
         }
@@ -113,9 +148,39 @@ extension WatchResolvedSessionConfig {
         return "<\(ceiling) BPM"
     }
 
+    /// Whether the pre-run target strip (pace / cadence / max HR) should be displayed.
+    public var showsTargetStrip: Bool {
+        !isTodayCompleted
+    }
+
     /// Primary call-to-action button title for launching the resolved workout session.
     public var primaryCtaTitle: String {
-        hasPrescribedDrill ? "Start Drill" : "Start Run"
+        if isTodayCompleted {
+            return "Start Extra Run"
+        }
+        return hasPrescribedDrill ? "Start Drill" : "Start Run"
+    }
+
+    /// Unified pre-rendered presentation model for hollow Watch companion start cards.
+    public var companionPresentation: WatchCompanionPresentation {
+        if isTodayCompleted {
+            return WatchCompanionPresentation(
+                eyebrowLabel: "SESSION COMPLETE",
+                headlineTitle: "Session Complete",
+                subtitle: completedSummaryLabel ?? "Today's run is logged.",
+                primaryButtonTitle: "Start Extra Run",
+                isTodayCompleted: true,
+                showsTargetStrip: false
+            )
+        }
+        return WatchCompanionPresentation(
+            eyebrowLabel: sessionHeaderBadgeText,
+            headlineTitle: sessionTitle,
+            subtitle: sessionSubtitle,
+            primaryButtonTitle: primaryCtaTitle,
+            isTodayCompleted: false,
+            showsTargetStrip: true
+        )
     }
 }
 

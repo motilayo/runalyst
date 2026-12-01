@@ -18,21 +18,56 @@ public struct RunalystTrackActivityAttributes: ActivityAttributes, Sendable {
         public var displayMode: LiveActivityDisplayMode
         /// Whether iPhone-to-Watch WCSession reachability is currently operational.
         public var isWatchReachable: Bool
+        /// Active prescribed segment title (e.g. "Cadence Pyramids"), or `nil` outside a session plan.
+        public var segmentTitle: String?
+        /// Active prescribed segment index label (e.g. "1/2"), or `nil` outside a session plan.
+        public var segmentIndexLabel: String?
+        /// Remaining seconds in the active prescribed segment, or `nil` outside a session plan.
+        public var segmentRemainingSeconds: Int?
 
         public init(
             snapshot: WatchLiveRunSnapshot,
             displayMode: LiveActivityDisplayMode = .track,
-            isWatchReachable: Bool = true
+            isWatchReachable: Bool = true,
+            segmentTitle: String? = nil,
+            segmentIndexLabel: String? = nil,
+            segmentRemainingSeconds: Int? = nil
         ) {
             self.snapshot = snapshot
             self.displayMode = displayMode
             self.isWatchReachable = isWatchReachable
+            self.segmentTitle = segmentTitle
+            self.segmentIndexLabel = segmentIndexLabel
+            self.segmentRemainingSeconds = segmentRemainingSeconds
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: ContentStateCodingKeys.self)
+            self.snapshot = try container.decode(WatchLiveRunSnapshot.self, forKey: .snapshot)
+            self.displayMode = try container.decodeIfPresent(LiveActivityDisplayMode.self, forKey: .displayMode) ?? .track
+            self.isWatchReachable = try container.decodeIfPresent(Bool.self, forKey: .isWatchReachable) ?? true
+            self.segmentTitle = try container.decodeIfPresent(String.self, forKey: .segmentTitle)
+            self.segmentIndexLabel = try container.decodeIfPresent(String.self, forKey: .segmentIndexLabel)
+            self.segmentRemainingSeconds = try container.decodeIfPresent(Int.self, forKey: .segmentRemainingSeconds)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: ContentStateCodingKeys.self)
+            try container.encode(snapshot, forKey: .snapshot)
+            try container.encode(displayMode, forKey: .displayMode)
+            try container.encode(isWatchReachable, forKey: .isWatchReachable)
+            try container.encodeIfPresent(segmentTitle, forKey: .segmentTitle)
+            try container.encodeIfPresent(segmentIndexLabel, forKey: .segmentIndexLabel)
+            try container.encodeIfPresent(segmentRemainingSeconds, forKey: .segmentRemainingSeconds)
         }
 
         public static func == (lhs: ContentState, rhs: ContentState) -> Bool {
             lhs.snapshot == rhs.snapshot &&
             lhs.displayMode == rhs.displayMode &&
-            lhs.isWatchReachable == rhs.isWatchReachable
+            lhs.isWatchReachable == rhs.isWatchReachable &&
+            lhs.segmentTitle == rhs.segmentTitle &&
+            lhs.segmentIndexLabel == rhs.segmentIndexLabel &&
+            lhs.segmentRemainingSeconds == rhs.segmentRemainingSeconds
         }
 
         public func hash(into hasher: inout Hasher) {
@@ -45,6 +80,9 @@ public struct RunalystTrackActivityAttributes: ActivityAttributes, Sendable {
             hasher.combine(snapshot.deviationTitle)
             hasher.combine(displayMode.rawValue)
             hasher.combine(isWatchReachable)
+            hasher.combine(segmentTitle)
+            hasher.combine(segmentIndexLabel)
+            hasher.combine(segmentRemainingSeconds)
         }
     }
 
@@ -56,6 +94,15 @@ public struct RunalystTrackActivityAttributes: ActivityAttributes, Sendable {
         self.workoutId = workoutId
         self.athleteIntent = athleteIntent
     }
+}
+
+private enum ContentStateCodingKeys: String, CodingKey {
+    case snapshot
+    case displayMode
+    case isWatchReachable
+    case segmentTitle
+    case segmentIndexLabel
+    case segmentRemainingSeconds
 }
 
 // MARK: - Shared Bridge & Storage Constants

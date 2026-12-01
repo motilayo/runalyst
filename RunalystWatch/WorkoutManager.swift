@@ -1,7 +1,10 @@
 import Foundation
 import HealthKit
 import Observation
+import OSLog
 import RunalystCore
+
+private let logger = Logger(subsystem: "com.runalyst.app", category: "WorkoutManager")
 
 // MARK: - Workout Manager
 
@@ -13,12 +16,24 @@ public final class WorkoutManager: NSObject {
 
     public private(set) var sessionState: HKWorkoutSessionState = .notStarted
     public private(set) var currentLocation: PacingLocation = .outdoor
+    public private(set) var activeSessionDay: String?
     public var isNavigatingToGauge: Bool = false
     public var lastStartError: String?
 
+    public var hasActiveSession: Bool {
+        sessionState == .running || sessionState == .paused || telemetryEngine != nil
+    }
+
     private var activeLocation: PacingLocation = .outdoor
     private var activeIntent: WatchRunIntent = .adaptiveBase
+    private var activeSessionIntent: PacingSessionIntent?
+    private var activeWorkoutIncludesMainRun: Bool = false
     private var activePrescribedTitle: String?
+    private var isUserIntentOverride: Bool = false
+    private var workoutStartDate: Date?
+    private var currentSegmentStartDate: Date?
+    private var recordedSegmentIndices: Set<Int> = []
+    private var lastRecordedSegmentEndDate: Date?
     private var lastBroadcastPhase: WatchCompanionPhase?
     private var lastBroadcastLapNumber: Int?
     private var lastTrajectoryBroadcastSecond: Int = -100
@@ -29,6 +44,7 @@ public final class WorkoutManager: NSObject {
     private var telemetryEngine: TelemetryEngine?
     private var tickTask: Task<Void, Never>?
     private weak var pacingViewModel: PacingViewModel?
+    private var isEndingWorkout = false
 
     override private init() {
         super.init()
@@ -44,6 +60,7 @@ public final class WorkoutManager: NSObject {
             HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.heartRate),
+            HKQuantityType(.stepCount),
             HKQuantityType(.runningSpeed),
             HKQuantityType(.runningPower),
             HKQuantityType(.runningStrideLength),
@@ -56,6 +73,7 @@ public final class WorkoutManager: NSObject {
         [
             HKObjectType.workoutType(),
             HKQuantityType(.heartRate),
+            HKQuantityType(.stepCount),
             HKQuantityType(.runningSpeed),
             HKQuantityType(.runningPower),
             HKQuantityType(.runningStrideLength),
@@ -71,17 +89,7 @@ public final class WorkoutManager: NSObject {
         guard !hasVerifiedAuthorization, HKHealthStore.isHealthDataAvailable() else {
             return HKHealthStore.isHealthDataAvailable()
         }
-        hasVerifiedAuthorization = true
-
-        do {
-            let status = try await healthStore.statusForAuthorizationRequest(toShare: typesToShare, read: typesToRead)
-            if status == .shouldRequest {
-                try await healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead)
-            }
-            return true
-        } catch {
-            return false
-        }
+        return await requestAuthorization()
     }
 
     public func requestAuthorization() async -> Bool {
@@ -101,35 +109,63 @@ public final class WorkoutManager: NSObject {
 
     // MARK: - Session Control
 
+    public func currentAthleteAge() -> Int? {
+        athleteAge()
+    }
+
     public func startWorkout(
         location: PacingLocation,
         intent: WatchRunIntent? = nil,
+        sessionIntent: PacingSessionIntent? = nil,
         targetPaceSecondsPerKm: Int? = nil,
         viewModel: PacingViewModel
     ) async {
         guard sessionState != .running && sessionState != .paused else { return }
         self.lastStartError = nil
-        viewModel.reset(targetPaceSecondsPerKm: targetPaceSecondsPerKm)
 
         self.currentLocation = location
         self.activeLocation = location
 
-        let resolved = WatchContextStore.shared.resolveSession(
+        let baseResolved = WatchContextStore.shared.resolveSession(
             runIntent: intent,
             selectedPace: targetPaceSecondsPerKm,
             fallbackAge: athleteAge(),
             isExplicitOverride: intent != nil
         )
-        let effectiveIntent = intent ?? WatchRunIntent.matching(intentKind: resolved.intent.intent)
-        self.activeIntent = effectiveIntent
+        let effectiveSessionIntent: PacingSessionIntent = {
+            if intent != nil {
+                return baseResolved.intent
+            }
+            if let sessionIntent {
+                return sessionIntent
+            }
+            return baseResolved.intent
+        }()
+        let effectivePace = effectiveSessionIntent.targetPaceSecondsPerKm ?? targetPaceSecondsPerKm
+
+        viewModel.reset(
+            targetPaceSecondsPerKm: effectivePace,
+            adjustmentsEnabled: effectiveSessionIntent.intent != .intervals,
+            targetCadenceSPM: effectiveSessionIntent.targetCadenceSPM,
+            sessionPlan: effectiveSessionIntent.sessionPlan
+        )
+
+        let effectiveWatchIntent = intent ?? WatchRunIntent.matching(intentKind: effectiveSessionIntent.intent)
+        self.activeIntent = effectiveWatchIntent
+        self.activeSessionIntent = effectiveSessionIntent
+        self.activeWorkoutIncludesMainRun = effectiveSessionIntent.sessionPlan?.segments.first?.role == .mainRun
         self.pacingViewModel = viewModel
-        self.activePrescribedTitle = resolved.prescribedDrillTitle
+        self.activePrescribedTitle = effectiveSessionIntent.prescribedDrillTitle
+        self.activeSessionDay = effectiveSessionIntent.validForDay
+        self.isUserIntentOverride = (intent != nil) && baseResolved.isUserIntentOverride
+
+        logger.debug("startWorkout: isIndoor=\(location == .indoor), intentPassed=\(intent != nil), sessionIntentPassed=\(sessionIntent != nil), hasSessionPlan=\(effectiveSessionIntent.sessionPlan != nil), segmentCount=\(effectiveSessionIntent.sessionPlan?.segments.count ?? 0), targetCadenceSPM=\(effectiveSessionIntent.targetCadenceSPM?.description ?? "nil"), targetPaceSecondsPerKm=\(effectivePace?.description ?? "nil"), prescribedDrillTitle=\(effectiveSessionIntent.prescribedDrillTitle ?? "nil")")
 
         let engine = TelemetryEngine(
-            profile: resolved.profile,
-            intent: resolved.intent,
+            profile: baseResolved.profile,
+            intent: effectiveSessionIntent,
             location: location,
-            watchIntent: effectiveIntent,
+            watchIntent: effectiveWatchIntent,
             viewModel: viewModel
         )
         self.telemetryEngine = engine
@@ -150,6 +186,11 @@ public final class WorkoutManager: NSObject {
             self.builder = builder
 
             let startDate = Date()
+            self.workoutStartDate = startDate
+            self.currentSegmentStartDate = startDate
+            self.recordedSegmentIndices = []
+            self.lastRecordedSegmentEndDate = nil
+
             session.startActivity(with: startDate)
             try await builder.beginCollection(at: startDate)
 
@@ -162,7 +203,7 @@ public final class WorkoutManager: NSObject {
             let useMetric = UserDefaults.standard.object(forKey: "useMetricSystem") as? Bool
                 ?? (Locale.current.measurementSystem == .metric)
             let initialTrack = await engine.makeInitialTrackSnapshot(
-                targetPaceSecondsPerKm: targetPaceSecondsPerKm,
+                targetPaceSecondsPerKm: effectivePace,
                 useMetricSystem: useMetric
             )
             viewModel.setTrackSnapshot(initialTrack)
@@ -174,6 +215,17 @@ public final class WorkoutManager: NSObject {
             self.isNavigatingToGauge = true
             broadcastLiveSnapshot(forceImmediate: true)
         } catch {
+            self.session = nil
+            self.builder = nil
+            self.telemetryEngine = nil
+            self.activeSessionIntent = nil
+            self.activeWorkoutIncludesMainRun = false
+            self.activeSessionDay = nil
+            self.workoutStartDate = nil
+            self.currentSegmentStartDate = nil
+            self.recordedSegmentIndices = []
+            self.lastRecordedSegmentEndDate = nil
+            self.isUserIntentOverride = false
             self.lastStartError = "Unable to start workout. Check Health permissions."
         }
     }
@@ -197,8 +249,25 @@ public final class WorkoutManager: NSObject {
         let resolved = WatchContextStore.shared.resolveSession(fallbackAge: athleteAge())
         let effectiveIntent = WatchRunIntent.matching(intentKind: resolved.intent.intent)
         self.activeIntent = effectiveIntent
+        self.activeSessionIntent = resolved.intent
+        self.activeWorkoutIncludesMainRun = resolved.intent.sessionPlan?.segments.first?.role == .mainRun
         self.pacingViewModel = viewModel
         self.activePrescribedTitle = resolved.prescribedDrillTitle
+        self.activeSessionDay = resolved.intent.validForDay
+        self.isUserIntentOverride = false
+
+        let recoveryStartDate = recoveredSession.startDate ?? Date()
+        self.workoutStartDate = recoveryStartDate
+        self.currentSegmentStartDate = recoveryStartDate
+        self.recordedSegmentIndices = []
+        self.lastRecordedSegmentEndDate = nil
+
+        viewModel.reset(
+            targetPaceSecondsPerKm: resolved.intent.targetPaceSecondsPerKm,
+            adjustmentsEnabled: resolved.intent.intent != .intervals,
+            targetCadenceSPM: resolved.intent.targetCadenceSPM,
+            sessionPlan: resolved.intent.sessionPlan
+        )
 
         let engine = TelemetryEngine(
             profile: resolved.profile,
@@ -208,6 +277,11 @@ public final class WorkoutManager: NSObject {
             viewModel: viewModel
         )
         self.telemetryEngine = engine
+
+        if recoveredSession.state == .paused {
+            viewModel.isPaused = true
+            await engine.setPaused(true)
+        }
 
         startTickLoop(engine: engine, builder: builder)
         if let startDate = recoveredSession.startDate {
@@ -223,6 +297,41 @@ public final class WorkoutManager: NSObject {
         self.lastTrajectoryBroadcastSecond = -100
         self.isNavigatingToGauge = true
         broadcastLiveSnapshot(forceImmediate: true)
+    }
+
+    /// Attaches a `SessionPlan` received mid-session via `WCSession` while eligible.
+    public func attachSessionPlan(_ plan: SessionPlan, intent: PacingSessionIntent? = nil) async {
+        guard hasActiveSession, !isUserIntentOverride, let engine = telemetryEngine else { return }
+        let attached = await engine.attachSessionPlan(plan)
+        guard attached else { return }
+
+        if let intent {
+            self.activeIntent = WatchRunIntent.matching(intentKind: intent.intent)
+            self.activeSessionIntent = intent
+            self.activePrescribedTitle = intent.prescribedDrillTitle ?? plan.segments.first?.title
+        } else if self.activePrescribedTitle == nil {
+            self.activePrescribedTitle = plan.segments.first?.title
+        }
+        if plan.segments.first?.role == .mainRun {
+            self.activeWorkoutIncludesMainRun = true
+        }
+        if currentSegmentStartDate == nil {
+            currentSegmentStartDate = workoutStartDate ?? Date()
+        }
+        broadcastLiveSnapshot(forceImmediate: true)
+    }
+
+    /// Immediately skips the active prescribed segment to the next segment, recording its `.segment` event.
+    public func skipToNextSegment() async {
+        guard sessionState == .running || sessionState == .paused,
+              let engine = telemetryEngine,
+              let builder else { return }
+
+        let result = await engine.skipToNextSegment()
+        _ = await recordPendingCompletedSegments(from: engine, builder: builder)
+        if result != nil {
+            broadcastLiveSnapshot(forceImmediate: true)
+        }
     }
 
     public func pauseWorkout() {
@@ -257,9 +366,20 @@ public final class WorkoutManager: NSObject {
 
     @discardableResult
     public func endWorkout() async -> WatchRunDebrief? {
+        guard !isEndingWorkout else { return pacingViewModel?.completedDebrief }
         guard let session, let builder else { return nil }
+        isEndingWorkout = true
+        defer { isEndingWorkout = false }
         tickTask?.cancel()
+        await tickTask?.value
         tickTask = nil
+
+        if let engine = telemetryEngine {
+            _ = await recordPendingCompletedSegments(from: engine, builder: builder)
+            if let activeSegment = await engine.finalizeActiveSegmentOnEnd() {
+                await recordCompletedSegment(activeSegment, on: builder)
+            }
+        }
 
         let elapsed = builder.elapsedTime
         let totalDistance = builder.statistics(for: HKQuantityType(.distanceWalkingRunning))?.sumQuantity()?.doubleValue(for: .meter())
@@ -272,7 +392,6 @@ public final class WorkoutManager: NSObject {
             useMetricSystem: useMetric
         )
 
-        pacingViewModel?.setCompletedDebrief(debrief)
         pacingViewModel?.isPaused = false
 
         if let finalTrajectory = await telemetryEngine?.finalizeTrajectorySummary() {
@@ -289,9 +408,11 @@ public final class WorkoutManager: NSObject {
         MotionStreamService.shared.stopStreaming()
         session.end()
 
+        let endCollectionDate = max(lastRecordedSegmentEndDate ?? Date(), Date())
+        let shouldDiscard = elapsed < 10.0 && (totalDistance ?? 0.0) < 10.0
         do {
-            try await builder.endCollection(at: Date())
-            if elapsed < 10.0 && (totalDistance ?? 0.0) < 10.0 {
+            try await builder.endCollection(at: endCollectionDate)
+            if shouldDiscard {
                 builder.discardWorkout()
             } else {
                 try await builder.finishWorkout()
@@ -300,12 +421,28 @@ public final class WorkoutManager: NSObject {
             // Finish failed safely
         }
 
+        if let debrief,
+           !shouldDiscard,
+           activeSessionIntent?.sessionPlan == nil || activeWorkoutIncludesMainRun || elapsed > 1200.0 {
+            let dayString = WatchContextStore.shared.currentDayString()
+            let summary = "\(debrief.distanceFormatted) • \(debrief.elapsedFormatted)"
+            WatchContextStore.shared.markCompletedToday(dayString: dayString, summary: summary)
+        }
+
         self.session = nil
         self.builder = nil
         self.telemetryEngine = nil
         self.sessionState = .ended
-        self.isNavigatingToGauge = false
+        self.activeSessionIntent = nil
+        self.activeWorkoutIncludesMainRun = false
+        self.activeSessionDay = nil
+        self.isUserIntentOverride = false
+        self.workoutStartDate = nil
+        self.currentSegmentStartDate = nil
+        self.recordedSegmentIndices = []
+        self.lastRecordedSegmentEndDate = nil
 
+        pacingViewModel?.setCompletedDebrief(debrief)
         broadcastLiveSnapshot(forceImmediate: true, isCompleted: true, completedDebrief: debrief)
 
         return debrief
@@ -339,16 +476,24 @@ public final class WorkoutManager: NSObject {
             trajectoryToSend = nil
         }
 
+        // Once a structured SessionPlan finishes (segmentTitle becomes nil), omit the initial primer drill title
+        // so Live Activities and companion headers do not revert to the primer name during open cooldown.
+        let isStructuredPlanComplete = (activeSessionIntent?.sessionPlan != nil) && (displayState.segmentTitle == nil)
+        let snapshotPrescribedTitle = isStructuredPlanComplete ? nil : activePrescribedTitle
+
         let snapshot = displayState.makeLiveSnapshot(
             location: activeLocation,
             runIntent: activeIntent,
-            prescribedDrillTitle: activePrescribedTitle,
+            prescribedDrillTitle: snapshotPrescribedTitle,
             isPaused: isPaused,
             isCompleted: isCompleted,
             completedDebrief: completedDebrief,
             useMetricSystem: useMetric,
             trackSnapshot: trackSnapshot,
             trajectorySummary: trajectoryToSend,
+            segmentTitle: isCompleted ? nil : displayState.segmentTitle,
+            segmentIndexLabel: isCompleted ? nil : displayState.segmentIndexLabel,
+            segmentRemainingSeconds: isCompleted ? nil : displayState.segmentRemainingSeconds,
             updatedAtEpochSeconds: Date().timeIntervalSince1970
         )
         let shouldForce = forceImmediate || (snapshot.phase != lastBroadcastPhase) || isLapCompletion
@@ -381,21 +526,75 @@ public final class WorkoutManager: NSObject {
         }
     }
 
-    // MARK: - 1 Hz Tick Loop
+    // MARK: - 1 Hz Tick Loop & Segment Events
 
     private func startTickLoop(engine: TelemetryEngine, builder: HKLiveWorkoutBuilder) {
         tickTask?.cancel()
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s check interval
+                guard !Task.isCancelled else { break }
                 guard let self, self.sessionState == .running else { continue }
                 let elapsed = builder.elapsedTime
                 let distanceMeters = builder.statistics(for: HKQuantityType(.distanceWalkingRunning))?.sumQuantity()?.doubleValue(for: .meter())
-                let tickResult = await engine.processTick(at: elapsed, distanceMeters: distanceMeters)
-                if tickResult != nil {
-                    self.broadcastLiveSnapshot()
+                let isPaused = (self.sessionState == .paused)
+                let tickResult = await engine.processTick(
+                    at: elapsed,
+                    distanceMeters: distanceMeters,
+                    isPaused: isPaused
+                )
+                let recordedSegments = await self.recordPendingCompletedSegments(from: engine, builder: builder)
+                if tickResult != nil || recordedSegments {
+                    self.broadcastLiveSnapshot(forceImmediate: recordedSegments)
                 }
             }
+        }
+    }
+
+    @discardableResult
+    private func recordPendingCompletedSegments(
+        from engine: TelemetryEngine,
+        builder: HKLiveWorkoutBuilder
+    ) async -> Bool {
+        let completed = await engine.drainCompletedSegments()
+        guard !completed.isEmpty else { return false }
+        for segment in completed {
+            await recordCompletedSegment(segment, on: builder)
+        }
+        return true
+    }
+
+    private func recordCompletedSegment(
+        _ segment: CompletedSegmentInfo,
+        on builder: HKLiveWorkoutBuilder
+    ) async {
+        guard !recordedSegmentIndices.contains(segment.segmentIndex) else { return }
+        recordedSegmentIndices.insert(segment.segmentIndex)
+        if segment.role == .mainRun {
+            activeWorkoutIncludesMainRun = true
+        }
+
+        let start = currentSegmentStartDate ?? workoutStartDate ?? segment.endedAt
+        let end = max(start, segment.endedAt)
+        let interval = DateInterval(start: start, end: end)
+        var metadata: [String: String] = [
+            "RunalystSegmentRole": segment.role.rawValue,
+            "RunalystDrillId": segment.drillId ?? ""
+        ]
+        if let targetCadence = segment.targetCadenceBand?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !targetCadence.isEmpty {
+            metadata["RunalystTargetCadence"] = targetCadence
+        }
+        let event = HKWorkoutEvent(type: .segment, dateInterval: interval, metadata: metadata)
+
+        currentSegmentStartDate = end
+        lastRecordedSegmentEndDate = max(lastRecordedSegmentEndDate ?? end, end)
+
+        do {
+            try await builder.addWorkoutEvents([event])
+            logger.debug("recordCompletedSegment: added .segment event index=\(segment.segmentIndex), role=\(segment.role.rawValue), drillId=\(segment.drillId ?? ""), duration=\(interval.duration)s")
+        } catch {
+            logger.error("recordCompletedSegment: failed to add .segment event index=\(segment.segmentIndex): \(error.localizedDescription)")
         }
     }
 
@@ -421,7 +620,25 @@ extension WorkoutManager: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate
         date: Date
     ) {
         Task { @MainActor in
+            let previousState = self.sessionState
             self.sessionState = toState
+            if toState == .paused && previousState != .paused {
+                MotionStreamService.shared.pauseStreaming()
+                self.pacingViewModel?.isPaused = true
+                await self.telemetryEngine?.setPaused(true)
+                self.broadcastLiveSnapshot(forceImmediate: true)
+            } else if toState == .running && previousState == .paused {
+                self.pacingViewModel?.isPaused = false
+                if let startDate = workoutSession.startDate, let engine = self.telemetryEngine {
+                    MotionStreamService.shared.resumeStreaming(
+                        location: self.currentLocation,
+                        telemetryEngine: engine,
+                        startTime: startDate
+                    )
+                }
+                await self.telemetryEngine?.setPaused(false)
+                self.broadcastLiveSnapshot(forceImmediate: true)
+            }
         }
     }
 

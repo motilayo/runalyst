@@ -59,6 +59,10 @@ struct RunalystApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .task {
+                    guard NSClassFromString("XCTestCase") == nil else { return }
+                    await WatchCalibrationBridge.purgeLegacyWorkoutKitPlansIfNeeded()
+                }
         }
         .modelContainer(container)
     }

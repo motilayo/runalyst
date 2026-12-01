@@ -68,11 +68,101 @@ public struct TrainingZoneMatrix: Sendable, Equatable {
     }
 }
 
+/// Lightweight sample carrying demonstrated working metrics used to anchor fitness-proximate training zones.
+public struct TrainingZoneAnchorSample: Sendable, Equatable {
+    public let workingAvgPaceSecPerKm: Double
+    public let workingAvgHeartRateBPM: Double
+    public let percentZone4: Double
+    public let detectedType: String
+    public let durationSeconds: Double
+    public let isPrimer: Bool
+
+    public init(
+        workingAvgPaceSecPerKm: Double,
+        workingAvgHeartRateBPM: Double = 0.0,
+        percentZone4: Double = 0.0,
+        detectedType: String = "",
+        durationSeconds: Double,
+        isPrimer: Bool = false
+    ) {
+        self.workingAvgPaceSecPerKm = workingAvgPaceSecPerKm
+        self.workingAvgHeartRateBPM = workingAvgHeartRateBPM
+        self.percentZone4 = percentZone4
+        self.detectedType = detectedType
+        self.durationSeconds = durationSeconds
+        self.isPrimer = isPrimer
+    }
+}
+
 /// Stateless biomechanical calculation engine for physiological pacing zones.
 public enum TrainingZoneCore {
 
+    /// Resolves a fitness-proximate threshold anchor pace (sec/km) from demonstrated working efforts
+    /// so Zone 4/5 targets reflect true tempo capacity rather than slow-skewed recovery jogs.
+    public static func resolveFitnessAnchorPace(
+        samples: [TrainingZoneAnchorSample],
+        fallbackBaselinePaceSecPerKm: Double
+    ) -> Double {
+        let safeFallback = fallbackBaselinePaceSecPerKm > 0.0 ? fallbackBaselinePaceSecPerKm : 340.0
+        guard !samples.isEmpty else { return safeFallback }
+
+        var weightedPaceSum = 0.0
+        var totalWeight = 0.0
+
+        for sample in samples {
+            guard !sample.isPrimer,
+                  sample.durationSeconds >= 900.0,
+                  sample.workingAvgPaceSecPerKm > 150.0,
+                  sample.workingAvgPaceSecPerKm < 900.0 else {
+                continue
+            }
+
+            let lowerType = sample.detectedType.lowercased()
+            let weightMultiplier: Double?
+            if lowerType.contains("tempo")
+                || lowerType.contains("progression")
+                || lowerType.contains("threshold")
+                || lowerType.contains("surge")
+                || sample.percentZone4 >= 0.35 {
+                weightMultiplier = 1.0
+            } else if lowerType.contains("interval")
+                || lowerType.contains("fartlek")
+                || sample.percentZone4 >= 0.25 {
+                weightMultiplier = 0.7
+            } else if lowerType.contains("steady") {
+                weightMultiplier = 0.6
+            } else {
+                weightMultiplier = nil
+            }
+
+            if let mult = weightMultiplier {
+                let weight = sample.durationSeconds * mult
+                weightedPaceSum += sample.workingAvgPaceSecPerKm * weight
+                totalWeight += weight
+            }
+        }
+
+        if totalWeight > 0.0 {
+            let qualityAnchor = weightedPaceSum / totalWeight
+            let minSafePace = safeFallback * 0.72
+            let maxSafePace = safeFallback
+            return min(maxSafePace, max(minSafePace, qualityAnchor))
+        }
+
+        return safeFallback * 0.90
+    }
+
     /// Computes full 5-zone pacing matrix from an anchor pace (in seconds per kilometer).
-    public static func calculateZones(anchorPaceSecPerKm: Double, activeGoal: String) -> TrainingZoneMatrix {
+    ///
+    /// - Parameters:
+    ///   - anchorPaceSecPerKm: Current fitness anchor pace in seconds per kilometer.
+    ///   - activeGoal: Active training goal archetype (e.g. "5K Race", "10K Race", "Half Marathon", "Marathon", "Fun").
+    ///   - targetPaceSecPerKm: Optional goal race pace in seconds per kilometer used to safely bridge quality tempo/threshold bands.
+    public static func calculateZones(
+        anchorPaceSecPerKm: Double,
+        activeGoal: String,
+        targetPaceSecPerKm: Double? = nil
+    ) -> TrainingZoneMatrix {
         let z1 = PaceRange(
             lowSecPerKm: anchorPaceSecPerKm + 60.0,
             highSecPerKm: anchorPaceSecPerKm + 90.0
@@ -85,26 +175,58 @@ public enum TrainingZoneCore {
             lowSecPerKm: anchorPaceSecPerKm + 10.0,
             highSecPerKm: anchorPaceSecPerKm + 25.0
         )
-        let z4 = PaceRange(
-            lowSecPerKm: max(180.0, anchorPaceSecPerKm - 10.0),
-            highSecPerKm: anchorPaceSecPerKm + 5.0
-        )
+
+        // Safe goal-pace bridging for quality (tempo/threshold) bands.
+        // Protection Mandate: Quality bands nudge toward target pace by at most 5% faster than current fitness.
+        let qualityAnchor: Double = {
+            guard let target = targetPaceSecPerKm, target > 0.0, target < anchorPaceSecPerKm else {
+                return anchorPaceSecPerKm
+            }
+            return max(anchorPaceSecPerKm * 0.95, target)
+        }()
+
+        let isHalf = activeGoal.contains("Half")
+        let isMarathon = activeGoal.contains("Marathon") && !isHalf
+        let is5K = activeGoal.contains("5K")
+        let is10K = activeGoal.contains("10K")
+        let isFun = activeGoal.contains("Fun")
+
+        // Goal-specific Zone 4 threshold offset
+        let z4Low: Double
+        let z4High: Double
+        if isMarathon {
+            z4Low = max(180.0, qualityAnchor - 5.0)
+            z4High = qualityAnchor + 8.0
+        } else if isFun {
+            z4Low = max(180.0, qualityAnchor - 5.0)
+            z4High = qualityAnchor + 10.0
+        } else {
+            z4Low = max(180.0, qualityAnchor - 10.0)
+            z4High = qualityAnchor + 5.0
+        }
+        let z4 = PaceRange(lowSecPerKm: z4Low, highSecPerKm: z4High)
 
         // Goal-specific Zone 5 neuromuscular offset
         let z5Low: Double
         let z5High: Double
-        if activeGoal.contains("5K") {
-            z5Low = max(150.0, anchorPaceSecPerKm - 30.0)
-            z5High = max(160.0, anchorPaceSecPerKm - 20.0)
-        } else if activeGoal.contains("10K") {
-            z5Low = max(160.0, anchorPaceSecPerKm - 20.0)
-            z5High = max(170.0, anchorPaceSecPerKm - 10.0)
-        } else if activeGoal.contains("Half") {
-            z5Low = max(170.0, anchorPaceSecPerKm - 10.0)
-            z5High = anchorPaceSecPerKm
+        if is5K {
+            z5Low = max(150.0, qualityAnchor - 30.0)
+            z5High = max(160.0, qualityAnchor - 20.0)
+        } else if is10K {
+            z5Low = max(160.0, qualityAnchor - 20.0)
+            z5High = max(170.0, qualityAnchor - 10.0)
+        } else if isHalf {
+            z5Low = max(170.0, qualityAnchor - 10.0)
+            z5High = qualityAnchor
+        } else if isMarathon {
+            z5Low = max(175.0, qualityAnchor - 15.0)
+            z5High = max(185.0, qualityAnchor - 5.0)
+        } else if isFun {
+            z5Low = max(180.0, qualityAnchor - 5.0)
+            z5High = qualityAnchor + 10.0
         } else {
-            z5Low = max(180.0, anchorPaceSecPerKm - 5.0)
-            z5High = anchorPaceSecPerKm + 10.0
+            z5Low = max(180.0, qualityAnchor - 5.0)
+            z5High = qualityAnchor + 10.0
         }
 
         let z5 = PaceRange(lowSecPerKm: z5Low, highSecPerKm: z5High)

@@ -280,7 +280,7 @@ struct LiveMetronomeCoreTests {
         #expect(initialCue != nil)
         #expect(initialCue?.mode == .cadenceMetronome)
         #expect(initialCue?.targetBPM == 157)
-        #expect(initialCue?.remainingSeconds == 20)
+        #expect(initialCue?.remainingSeconds == 45)
         #expect(initialCue?.stepLabel == "157 -> 160 SPM")
         #expect(ramp.steppedTargetSPM == 157)
         #expect(ramp.goalTargetSPM == 160)
@@ -292,7 +292,7 @@ struct LiveMetronomeCoreTests {
             #expect(tickCue != nil)
             #expect(ramp.steppedTargetSPM == 157)
             #expect(tickCue?.targetBPM == 157)
-            #expect(tickCue?.remainingSeconds == 20 - second)
+            #expect(tickCue?.remainingSeconds == 45 - second)
             #expect(ramp.stepHeldSeconds == Double(second))
         }
 
@@ -301,13 +301,13 @@ struct LiveMetronomeCoreTests {
         #expect(steppedCue != nil)
         #expect(steppedCue?.targetBPM == 160)
         #expect(steppedCue?.stepLabel == "160 SPM")
-        #expect(steppedCue?.remainingSeconds == 10)
+        #expect(steppedCue?.remainingSeconds == 35)
         #expect(ramp.steppedTargetSPM == 160)
         #expect(ramp.goalTargetSPM == 160)
         #expect(ramp.stepHeldSeconds == 0)
     }
 
-    @Test("Early lock-in silences haptics and starts 240s cooldown after 5s continuous lock")
+    @Test("Early lock-in silences haptics and starts 240s cooldown after 12s continuous lock")
     func testEarlyLockInSilence() {
         var ramp = SteppedMetronomeRamp()
         ramp.startCadenceBurst(currentSPM: 159, goalSPM: 160)
@@ -316,15 +316,15 @@ struct LiveMetronomeCoreTests {
         #expect(ramp.steppedTargetSPM == 160)
         #expect(ramp.goalTargetSPM == 160)
 
-        // Maintain 160 +/- 2 SPM for 4 seconds
-        for second in 1...4 {
+        // Maintain 160 +/- 2 SPM for 11 seconds
+        for second in 1...11 {
             let tickCue = ramp.tick(currentSPM: 160, isEffortOnTarget: false)
             #expect(tickCue != nil)
             #expect(ramp.lockedSeconds == Double(second))
             #expect(ramp.activeCue != nil)
         }
 
-        // 5th continuous second in lock zone triggers early exit before 20s burst expires
+        // 12th continuous second in lock zone triggers early exit before 45s burst expires
         let lockExitCue = ramp.tick(currentSPM: 160, isEffortOnTarget: false)
         #expect(lockExitCue == nil)
         #expect(ramp.activeCue == nil)
@@ -332,22 +332,22 @@ struct LiveMetronomeCoreTests {
         #expect(ramp.burstElapsedSeconds == 0) // silenceBurst resets elapsed counters
     }
 
-    @Test("20-second timeout without lock silences haptics and enforces 240s cooldown")
+    @Test("45-second timeout without lock silences haptics and enforces 240s cooldown")
     func testTimeoutBackOffEnforcesCooldown() {
         var ramp = SteppedMetronomeRamp()
         ramp.startCadenceBurst(currentSPM: 150, goalSPM: 170)
 
         #expect(ramp.activeCue != nil)
 
-        // Run for 19 seconds staying at 145 SPM (outside tolerance of stepped 153 and goal 170)
-        for second in 1...19 {
+        // Run for 44 seconds staying at 145 SPM (outside tolerance of stepped 153 and goal 170)
+        for second in 1...44 {
             let tickCue = ramp.tick(currentSPM: 145, isEffortOnTarget: false)
             #expect(tickCue != nil)
-            #expect(tickCue?.remainingSeconds == 20 - second)
+            #expect(tickCue?.remainingSeconds == 45 - second)
             #expect(ramp.cooldownRemainingSeconds == 0)
         }
 
-        // 20th second triggers burst timeout back-off
+        // 45th second triggers burst timeout back-off
         let timeoutCue = ramp.tick(currentSPM: 145, isEffortOnTarget: false)
         #expect(timeoutCue == nil)
         #expect(ramp.activeCue == nil)
@@ -399,7 +399,7 @@ struct LiveMetronomeCoreTests {
         #expect(effortCue?.mode == .effortDown)
         #expect(effortCue?.targetBPM == nil) // Never lowers metronome BPM below cadence
         #expect(effortCue?.pulseIntervalSeconds == 3.5)
-        #expect(effortCue?.remainingSeconds == 20)
+        #expect(effortCue?.remainingSeconds == 45)
         #expect(effortCue?.stepLabel == "Ease Effort")
         #expect(ramp.steppedTargetSPM == nil)
         #expect(ramp.goalTargetSPM == nil)
@@ -411,11 +411,11 @@ struct LiveMetronomeCoreTests {
         let tick1 = ramp.tick(currentSPM: 168, isEffortOnTarget: false)
         #expect(tick1 != nil)
         #expect(tick1?.targetBPM == nil)
-        #expect(tick1?.remainingSeconds == 19)
+        #expect(tick1?.remainingSeconds == 44)
         #expect(ramp.lockedSeconds == 0)
 
-        // 5 consecutive seconds with isEffortOnTarget == true triggers early exit
-        for second in 1...4 {
+        // 12 consecutive seconds with isEffortOnTarget == true triggers early exit
+        for second in 1...11 {
             let effortTick = ramp.tick(currentSPM: 168, isEffortOnTarget: true)
             #expect(effortTick != nil)
             #expect(ramp.lockedSeconds == Double(second))

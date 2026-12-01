@@ -89,6 +89,7 @@ struct PrescribedDailySession: Sendable, Equatable {
     var isToday: Bool = false
     var readinessState: ReadinessState = .productive
     var athleteBaselineCadence: Int?
+    var paceRange: PaceRange?
 
     /// Total planned duration for the entire workout (Primer + Main Run).
     var totalDurationMinutes: Int {
@@ -129,7 +130,8 @@ struct PrescribedDailySession: Sendable, Equatable {
         dayLabel: String? = nil,
         isToday: Bool = false,
         readinessState: ReadinessState = .productive,
-        athleteBaselineCadence: Int? = nil
+        athleteBaselineCadence: Int? = nil,
+        paceRange: PaceRange? = nil
     ) {
         self.targetGoal = targetGoal
         self.sessionTitle = sessionTitle
@@ -182,6 +184,7 @@ struct PrescribedDailySession: Sendable, Equatable {
         self.isToday = isToday
         self.readinessState = readinessState
         self.athleteBaselineCadence = athleteBaselineCadence
+        self.paceRange = paceRange
     }
 
     /// Resolves the canonical readiness state deterministically from explicit state or status text.
@@ -206,12 +209,13 @@ struct PrescribedDailySession: Sendable, Equatable {
 
     /// Converts this prescribed daily session into a pure `PlannedSessionSpec` for RunalystCore and watch calibration.
     public func toPlannedSessionSpec() -> PlannedSessionSpec {
-        PlannedSessionSpec(
+        let minutes = isRestDay ? 0 : (completedPrimerRun != nil ? remainingDurationMinutes : totalDurationMinutes)
+        return PlannedSessionSpec(
             kind: isRestDay ? "rest" : "run",
             intent: intent,
             title: sessionTitle,
-            minutesLow: isRestDay ? 0 : totalDurationMinutes,
-            minutesHigh: isRestDay ? 0 : totalDurationMinutes,
+            minutesLow: minutes,
+            minutesHigh: minutes,
             paceBand: isRestDay ? nil : paceBand,
             hrCap: hrCap,
             cadenceFloor: cadenceFloor > 0 ? cadenceFloor : nil,
@@ -233,12 +237,17 @@ struct RunRecordSnapshot: Identifiable, Sendable, Equatable {
     let isIndoor: Bool
     var isPrimerDrill: Bool = false
     var additionalCompletedRuns: [RunRecordSnapshot] = []
+    var sourceRunRecordID: UUID?
+
+    /// Returns the completed primer snapshot surfaced within today's completed session, if any.
+    var completedPrimerRun: RunRecordSnapshot? {
+        if isPrimerDrill { return self }
+        return additionalCompletedRuns.first(where: \.isPrimerDrill)
+    }
 
     /// All workouts completed today in chronological order (e.g. Pre-Run Primer followed by Main Run).
     var allCompletedRunsToday: [RunRecordSnapshot] {
         guard !additionalCompletedRuns.isEmpty else { return [self] }
-        var combined = [self]
-        combined.removeAll()
         var strippedSelf = self
         strippedSelf.additionalCompletedRuns = []
         return ([strippedSelf] + additionalCompletedRuns).sorted { $0.date < $1.date }
@@ -252,6 +261,15 @@ enum DailyTrainingState: Sendable, Equatable {
         completedRun: RunRecordSnapshot,
         tomorrowSession: PrescribedDailySession
     )
+
+    public var completedPrimerRun: RunRecordSnapshot? {
+        switch self {
+        case .preRun(let session):
+            return session.completedPrimerRun
+        case .completedToday(let completedRun, _):
+            return completedRun.completedPrimerRun
+        }
+    }
 
     public var activeSession: PrescribedDailySession {
         switch self {
@@ -327,7 +345,7 @@ enum SessionSynthesisEngine {
             age: cachedAge > 0 ? cachedAge : nil,
             windowEnd: now
         )
-        guard !profile.isFallback && profile.maxHR >= 170.0 else { return nil }
+        guard !profile.isFallback else { return nil }
         return profile.zoneCeilings()
     }
 
@@ -349,16 +367,60 @@ enum SessionSynthesisEngine {
         run.isPrimerWorkout
     }
 
+    /// Determines whether the runner submitted subjective distress, pain, or "too hard" feedback within the trailing 48 hours.
+    @MainActor
+    static func hasRecentSubjectiveFeedback(runRecords: [RunRecord], now: Date = Date()) -> Bool {
+        let cutoff = now.addingTimeInterval(-48 * 3600)
+
+        // 1. Check RunRecord tags for explicit distress, pain, or excessive effort
+        let hasDistressTag = runRecords.contains { run in
+            guard !run.isDeleted && run.date >= cutoff && run.date <= now else { return false }
+            return run.tags.contains { tag in
+                let lower = tag.lowercased()
+                return lower.contains("pain")
+                    || lower.contains("distress")
+                    || lower.contains("toohard")
+                    || lower.contains("too hard")
+                    || lower.contains("injury")
+                    || lower.contains("subjectivedistress")
+            }
+        }
+        if hasDistressTag { return true }
+
+        // 2. Query SwiftData ModelContext for recent TrainingCorrection effort/pain overrides
+        if let context = runRecords.first(where: { $0.modelContext != nil })?.modelContext {
+            let descriptor = FetchDescriptor<TrainingCorrection>()
+            if let corrections = try? context.fetch(descriptor) {
+                let hasDistressCorrection = corrections.contains { correction in
+                    guard correction.createdAt >= cutoff && correction.createdAt <= now else { return false }
+                    let label = correction.correctedLabel.lowercased()
+                    let orig = correction.originalLabel.lowercased()
+                    let isPainOrHard = label.contains("pain")
+                        || label.contains("too hard")
+                        || label.contains("distress")
+                        || label.contains("injury")
+                    let isQualityDowngrade = (orig.contains("interval") || orig.contains("tempo") || orig.contains("surge"))
+                        && (label.contains("recovery") || label.contains("easy"))
+                    return isPainOrHard || isQualityDowngrade
+                }
+                if hasDistressCorrection { return true }
+            }
+        }
+
+        return false
+    }
+
     /// Canonical predicate determining whether completed runs on a calendar day satisfy the day's training session.
     /// An athlete completes today's training if they log a primary non-primer run of >= 20 min (1200s),
     /// or achieve a cumulative workout volume of >= 30 min (1800s).
     @MainActor
     public static func isWorkoutDayComplete(runs: [RunRecord]) -> Bool {
         let active = runs.filter { !$0.isDeleted }
-        return SessionSynthesisCore.isWorkoutDayComplete(runs: active.map { $0.toSynthesisSample() })
+        let partitioned = active.flatMap { $0.toPartitionedSynthesisSamples() }
+        return SessionSynthesisCore.isWorkoutDayComplete(runs: partitioned)
     }
 
-    /// Synthesizes the athlete's daily state machine deterministically.
+    /// Synthesizes the athlete's daily state machine deterministically and publishes today's unified Watch context.
     @MainActor
     static func evaluateDailyState(
         runRecords: [RunRecord],
@@ -366,22 +428,135 @@ enum SessionSynthesisEngine {
         experienceLevel: String = "Intermediate",
         useMetric: Bool = true,
         userHeightCm: Double = 175.0,
+        subjectiveDistress: Bool = false,
+        isIndoorPreferred: Bool? = nil,
+        forceWatchTransfer: Bool = false,
         now: Date = Date()
     ) -> DailyTrainingState {
+        let context = SynthesisContext(
+            activeGoal: activeGoal,
+            experienceLevel: experienceLevel,
+            useMetric: useMetric,
+            userHeightCm: userHeightCm,
+            now: now
+        )
+        let (resolvedState, effectiveDistress) = synthesizeDailyStateSnapshot(
+            runRecords: runRecords,
+            context: context,
+            subjectiveDistress: subjectiveDistress
+        )
+
+        let readinessHint = buildWatchReadinessHint(
+            runRecords: runRecords,
+            userHeightCm: userHeightCm,
+            subjectiveDistress: effectiveDistress,
+            now: now
+        )
+        WatchCalibrationBridge.shared.publishContext(
+            runs: runRecords,
+            spec: resolvedState.todaySession?.toPlannedSessionSpec(),
+            subjectiveDistress: effectiveDistress,
+            now: now,
+            isIndoorPreferred: isIndoorPreferred,
+            readinessHint: readinessHint,
+            dailyState: resolvedState,
+            forceTransfer: forceWatchTransfer
+        )
+
+        return resolvedState
+    }
+
+    /// Invalidates cached daily state, re-evaluates today's `DailyTrainingState`,
+    /// and force-publishes today's unified `SessionPlan` to Apple Watch immediately.
+    @MainActor
+    @discardableResult
+    static func republishTodaySessionPlan(
+        runRecords: [RunRecord],
+        activeGoal: String? = nil,
+        experienceLevel: String? = nil,
+        useMetric: Bool? = nil,
+        userHeightCm: Double? = nil,
+        isIndoorPreferred: Bool? = nil,
+        subjectiveDistress: Bool = false,
+        now: Date = Date()
+    ) -> DailyTrainingState {
+        let defaults = UserDefaults.standard
+        let resolvedGoal = activeGoal ?? defaults.string(forKey: "trainingGoal") ?? "Base Building"
+        let resolvedMetric = useMetric
+            ?? (defaults.object(forKey: "useMetricSystem") as? Bool
+                ?? (Locale.current.measurementSystem == .metric))
+        let computedProfile: RunnerProfile? = (experienceLevel == nil || userHeightCm == nil)
+            ? RunnerProfile.compute(from: runRecords, trainingGoal: resolvedGoal, now: now)
+            : nil
+        let resolvedExperience = experienceLevel ?? computedProfile?.experienceLevel ?? "Intermediate"
+        let resolvedHeight = userHeightCm ?? computedProfile?.userHeightCm ?? 175.0
+
+        DailyTrainingStateStore.shared.invalidate()
+        return DailyTrainingStateStore.shared.resolveState(
+            runRecords: runRecords,
+            activeGoal: resolvedGoal,
+            experienceLevel: resolvedExperience,
+            useMetric: resolvedMetric,
+            userHeightCm: resolvedHeight,
+            isIndoorPreferred: isIndoorPreferred,
+            subjectiveDistress: subjectiveDistress,
+            forceWatchPublish: true,
+            now: now
+        )
+    }
+
+    /// Evaluates today's `DailyTrainingState` using current persisted user preferences without triggering a Watch publish.
+    @MainActor
+    static func synthesizeDailyStateForWatch(
+        runRecords: [RunRecord],
+        subjectiveDistress: Bool = false,
+        now: Date = Date()
+    ) -> (state: DailyTrainingState, effectiveDistress: Bool) {
+        let defaults = UserDefaults.standard
+        let activeGoal = defaults.string(forKey: "trainingGoal") ?? "Base Building"
+        let useMetric = defaults.object(forKey: "useMetricSystem") as? Bool
+            ?? (Locale.current.measurementSystem == .metric)
+        let profile = RunnerProfile.compute(from: runRecords, trainingGoal: activeGoal, now: now)
+        let context = SynthesisContext(
+            activeGoal: activeGoal,
+            experienceLevel: profile.experienceLevel,
+            useMetric: useMetric,
+            userHeightCm: profile.userHeightCm,
+            now: now
+        )
+        return synthesizeDailyStateSnapshot(
+            runRecords: runRecords,
+            context: context,
+            subjectiveDistress: subjectiveDistress
+        )
+    }
+
+    /// Synthesizes today's `DailyTrainingState` and effective subjective distress flag without Watch side effects.
+    @MainActor
+    private static func synthesizeDailyStateSnapshot(
+        runRecords: [RunRecord],
+        context: SynthesisContext,
+        subjectiveDistress: Bool
+    ) -> (state: DailyTrainingState, effectiveDistress: Bool) {
+        let now = context.now
         let calendar = Calendar.current
         let todayRuns = runRecords
             .filter { calendar.isDate($0.date, inSameDayAs: now) && !$0.isDeleted }
             .sorted { $0.date < $1.date }
+
+        let feedbackDistress = hasRecentSubjectiveFeedback(runRecords: runRecords, now: now)
+        let effectiveDistress = subjectiveDistress || feedbackDistress
 
         // 1. If today has no completed workouts, remain in .preRun
         let resolvedState: DailyTrainingState = {
             guard !todayRuns.isEmpty else {
                 let todaySession = synthesizePreRunPrescription(
                     runRecords: runRecords,
-                    activeGoal: activeGoal,
-                    experienceLevel: experienceLevel,
-                    useMetric: useMetric,
-                    userHeightCm: userHeightCm,
+                    activeGoal: context.activeGoal,
+                    experienceLevel: context.experienceLevel,
+                    useMetric: context.useMetric,
+                    userHeightCm: context.userHeightCm,
+                    subjectiveDistress: effectiveDistress,
                     now: now
                 )
                 return .preRun(session: todaySession)
@@ -393,14 +568,31 @@ enum SessionSynthesisEngine {
                 let priorRuns = runRecords.filter { !calendar.isDate($0.date, inSameDayAs: now) && !$0.isDeleted }
                 var todaySession = synthesizePreRunPrescription(
                     runRecords: priorRuns,
-                    activeGoal: activeGoal,
-                    experienceLevel: experienceLevel,
-                    useMetric: useMetric,
-                    userHeightCm: userHeightCm,
+                    activeGoal: context.activeGoal,
+                    experienceLevel: context.experienceLevel,
+                    useMetric: context.useMetric,
+                    userHeightCm: context.userHeightCm,
+                    subjectiveDistress: effectiveDistress,
                     now: now
                 )
-                if let completedPrimer = todayRuns.first(where: { isShortPrimerWorkout($0) }) ?? todayRuns.first {
-                    todaySession.completedPrimerRun = buildSnapshot(from: completedPrimer, useMetric: useMetric)
+                if let completedPrimer = todayRuns.first(where: { isShortPrimerWorkout($0) })
+                    ?? todayRuns.first(where: { ($0.primerSegmentEndOffsetSeconds ?? 0) > 0 })
+                    ?? todayRuns.first {
+                    if let offset = completedPrimer.primerSegmentEndOffsetSeconds, offset > 0 {
+                        let baselineCadence = completedPrimer.computeHistoricalBaselineCadence(in: runRecords)
+                        todaySession.completedPrimerRun = buildPrimerSliceSnapshot(
+                            from: completedPrimer,
+                            primerEndOffset: offset,
+                            baselineCadence: baselineCadence,
+                            useMetric: context.useMetric
+                        )
+                        let primerMins = max(1, Int(round(min(completedPrimer.duration, offset) / 60.0)))
+                        todaySession.primerDurationMinutes = primerMins
+                    } else {
+                        todaySession.completedPrimerRun = buildSnapshot(from: completedPrimer, useMetric: context.useMetric)
+                        let primerMins = max(1, Int(round(completedPrimer.duration / 60.0)))
+                        todaySession.primerDurationMinutes = primerMins
+                    }
                     todaySession.durationBand = "\(todaySession.mainRunDurationMinutes) Min"
                 }
                 return .preRun(session: todaySession)
@@ -408,23 +600,28 @@ enum SessionSynthesisEngine {
 
             // 3. Main Run satisfied: transition to .completedToday and prepare tomorrow's prescription
             if let primaryRun = todayRuns.max(by: { $0.duration < $1.duration }) ?? todayRuns.last {
-                var primarySnapshot = buildSnapshot(from: primaryRun, useMetric: useMetric)
-                let otherSnapshots = todayRuns
-                    .filter { $0.id != primaryRun.id }
-                    .map { buildSnapshot(from: $0, useMetric: useMetric) }
+                let expandedSnapshots = todayRuns.flatMap { run in
+                    buildSnapshots(
+                        from: run,
+                        baselineCadence: run.computeHistoricalBaselineCadence(in: runRecords),
+                        useMetric: context.useMetric
+                    )
+                }
+                var primarySnapshot = expandedSnapshots.first(where: {
+                    $0.sourceRunRecordID == primaryRun.id && !$0.isPrimerDrill
+                }) ?? expandedSnapshots.first(where: {
+                    $0.sourceRunRecordID == primaryRun.id
+                }) ?? buildSnapshot(from: primaryRun, useMetric: context.useMetric)
+                let otherSnapshots = expandedSnapshots.filter { $0.id != primarySnapshot.id }
                 primarySnapshot.additionalCompletedRuns = otherSnapshots
 
-                let context = SynthesisContext(
-                    activeGoal: activeGoal,
-                    experienceLevel: experienceLevel,
-                    useMetric: useMetric,
-                    userHeightCm: userHeightCm,
-                    now: now
-                )
+                let dailyLoad = SessionSynthesisCore.cumulativeDailyLoad(runsOnDay: todayRuns.map { $0.toSynthesisSample() })
                 let tomorrowSession = synthesizeTomorrowPrescription(
                     todayRun: primaryRun,
                     runRecords: runRecords,
-                    context: context
+                    context: context,
+                    cumulativeLoad: dailyLoad,
+                    subjectiveDistress: effectiveDistress
                 )
                 return .completedToday(completedRun: primarySnapshot, tomorrowSession: tomorrowSession)
             }
@@ -432,29 +629,116 @@ enum SessionSynthesisEngine {
             // 4. Fallback Pre-Run State
             let todaySession = synthesizePreRunPrescription(
                 runRecords: runRecords,
-                activeGoal: activeGoal,
-                experienceLevel: experienceLevel,
-                useMetric: useMetric,
-                userHeightCm: userHeightCm,
+                activeGoal: context.activeGoal,
+                experienceLevel: context.experienceLevel,
+                useMetric: context.useMetric,
+                userHeightCm: context.userHeightCm,
+                subjectiveDistress: effectiveDistress,
                 now: now
             )
             return .preRun(session: todaySession)
         }()
 
-        let spec = resolvedState.activeSession.toPlannedSessionSpec()
-        let readinessHint = buildWatchReadinessHint(
-            runRecords: runRecords,
-            userHeightCm: userHeightCm,
-            now: now
-        )
-        WatchCalibrationBridge.shared.publishContext(
-            runs: runRecords,
-            spec: spec,
-            now: now,
-            readinessHint: readinessHint
-        )
+        return (resolvedState, effectiveDistress)
+    }
 
-        return resolvedState
+    /// Builds today's unified `SessionPlan` from a prescribed session via `SessionPlanCore.makePlan`,
+    /// using `DrillScheduleCore.schedule` for any pending primer and calibrated HR ceiling & `TrainingZoneCore` pace band for the main run.
+    static func makeSessionPlan(
+        for session: PrescribedDailySession,
+        profile: AthleteCalibrationProfile?,
+        readinessHint: WatchReadinessHint? = nil,
+        subjectiveDistress: Bool = false,
+        location: PacingLocation = .outdoor
+    ) -> SessionPlan? {
+        guard !session.isRestDay, session.intent != .fullRest else {
+            return nil
+        }
+
+        let isPrimerCompleted = (session.completedPrimerRun != nil)
+        let primerDurationMins = session.isTrimmed
+            ? session.primerDrillId.defaultDuration.rawValue
+            : DrillScheduleCore.canonicalTemplateMinutes(forRawMinutes: session.primerDurationMinutes)
+
+        let cleanPrimerBand = PreRunDrill.normalizeCadenceTargetString(session.primerTargetCadence)
+        let primerTargetSPM: Int? = {
+            guard !session.primerDrillId.isHeartRateTargeted else { return nil }
+            let nums = cleanPrimerBand
+                .components(separatedBy: CharacterSet.decimalDigits.inverted)
+                .filter { !$0.isEmpty }
+                .compactMap { Int($0) }
+            if nums.count >= 2 {
+                return (nums[0] + nums[1]) / 2
+            }
+            return nums.first
+        }()
+        let primerTargetBand: String? = (session.primerDrillId.isHeartRateTargeted || cleanPrimerBand.isEmpty)
+            ? nil
+            : cleanPrimerBand
+
+        let mainIntensityZone = intensityZone(for: session, subjectiveDistress: subjectiveDistress)
+        let resolvedMainHRCeiling: Int? = {
+            if subjectiveDistress {
+                if let profile, !profile.isFallback {
+                    return SessionPlanCore.ceilingBPM(for: .zone1Flush, profile: profile)
+                }
+                if session.intent == .recoveryFlush,
+                   let parsed = SessionPlanCore.parseHRCap(from: session.hrCap) {
+                    return parsed
+                }
+                return profile.map { SessionPlanCore.ceilingBPM(for: .zone1Flush, profile: $0) }
+            }
+            if let profile, !profile.isFallback {
+                return SessionPlanCore.ceilingBPM(for: mainIntensityZone, profile: profile)
+            }
+            return SessionPlanCore.parseHRCap(from: session.hrCap)
+                ?? profile.map { SessionPlanCore.ceilingBPM(for: mainIntensityZone, profile: $0) }
+        }()
+
+        return SessionPlanCore.makePlan(
+            spec: session.toPlannedSessionSpec(),
+            profile: profile,
+            readinessHint: readinessHint,
+            readinessState: session.resolvedReadinessState.rawValue,
+            subjectiveDistress: subjectiveDistress,
+            isPrimerCompleted: isPrimerCompleted,
+            primerDurationMinutes: primerDurationMins,
+            primerTargetCadenceSPM: primerTargetSPM,
+            primerTargetCadenceBand: primerTargetBand,
+            mainRunDurationMinutes: session.mainRunDurationMinutes,
+            mainRunTargetCadenceSPM: session.cadenceFloor > 0 ? session.cadenceFloor : nil,
+            paceRange: session.paceRange,
+            intensityZone: mainIntensityZone,
+            hrCeilingBPM: resolvedMainHRCeiling,
+            location: location
+        )
+    }
+
+    /// Maps a `PrescribedDailySession` to its primary `SessionIntensityZone` for Watch plan execution.
+    static func intensityZone(
+        for session: PrescribedDailySession,
+        subjectiveDistress: Bool = false
+    ) -> SessionIntensityZone {
+        if session.isRestDay || session.intent == .fullRest {
+            return .rest
+        }
+        if subjectiveDistress
+            || session.intent == .recoveryFlush
+            || session.mainSessionTemplateId == .recoveryJog
+            || session.mainSessionTemplateId == .aerobicFlush {
+            return .zone1Flush
+        }
+        if session.mainSessionTemplateId == .rhythmIntervals {
+            return .zone5Interval
+        }
+        if session.mainSessionTemplateId == .tempoSurges {
+            return .zone4Tempo
+        }
+        if session.sessionTitle.localizedCaseInsensitiveContains("Steady")
+            || session.sessionTitle.localizedCaseInsensitiveContains("Progression") {
+            return .zone3Steady
+        }
+        return .zone2Base
     }
 
     // MARK: - Watch Readiness Hint Derivation
@@ -499,16 +783,26 @@ enum SessionSynthesisEngine {
         )
 
         let readiness = ReadinessEvaluator.assess(runRecords: runRecords, now: now)
-        let hadCardiacDrift = readiness.triggers.contains(.cardiacDrift)
-            || (recentRun?.tags.contains(where: {
+        let synthesisSamples = pastRuns.map { $0.toSynthesisSample() }
+        let boundedDriftRun = SessionSynthesisCore.recentBoundedDriftRun(runs: synthesisSamples, withinHours: 48.0, of: now)
+        let recentDriftRecord = boundedDriftRun.flatMap { sample in pastRuns.first(where: { $0.id == sample.id }) }
+        let hadCardiacDrift = (recentDriftRecord != nil && readiness.triggers.contains(.cardiacDrift))
+            || (recentDriftRecord?.tags.contains(where: {
                 $0.localizedCaseInsensitiveContains("cardiacdrift")
                     || $0.localizedCaseInsensitiveContains("fatiguedrift")
                     || $0 == "Cardiac Drift"
             }) ?? false)
 
-        let isClearedForQuality = !subjectiveDistress
-            && readiness.state == .productive
-            && !hadCardiacDrift
+        let feedbackDistress = hasRecentSubjectiveFeedback(runRecords: runRecords, now: now)
+        let effectiveDistress = subjectiveDistress || feedbackDistress
+        let trajectory = SessionSynthesisCore.evaluate30DayTrajectory(from: synthesisSamples, now: now)
+        let isClearedForQuality = !effectiveDistress
+            && !SessionSynthesisCore.shouldDowngradeForStrain(
+                readinessState: readiness.state.rawValue,
+                trajectoryVerdict: trajectory.verdict,
+                hadCardiacDrift: hadCardiacDrift,
+                subjectiveDistress: effectiveDistress
+            )
 
         return WatchReadinessHint(
             daysSinceLastRun: daysSinceLastRun,
@@ -548,6 +842,7 @@ enum SessionSynthesisEngine {
         experienceLevel: String,
         useMetric: Bool,
         userHeightCm: Double = 175.0,
+        subjectiveDistress: Bool = false,
         now: Date
     ) -> PrescribedDailySession {
         let readiness = ReadinessEvaluator.assess(runRecords: runRecords, now: now)
@@ -558,15 +853,21 @@ enum SessionSynthesisEngine {
         let calibratedCadenceFloor = SessionSynthesisCore.heightAdjustedCadenceFloor(heightCm: userHeightCm)
         let ceilings = calibratedCeilings(from: runRecords, now: now)
 
-        let recentRun = runRecords.first(where: { !$0.isDeleted && $0.date < now })
-        var hadCardiacDrift = readiness.triggers.contains(.cardiacDrift)
+        let activeRuns = runRecords.filter { !$0.isDeleted && $0.date <= now }
+        let synthesisSamples = activeRuns.map { $0.toSynthesisSample() }
+        let boundedDriftSample = SessionSynthesisCore.recentBoundedDriftRun(runs: synthesisSamples, withinHours: 72.0, of: now)
+        let recentRun = activeRuns.sorted(by: { $0.date > $1.date }).first
+        let recentDriftRecord = boundedDriftSample.flatMap { sample in activeRuns.first(where: { $0.id == sample.id }) }
+
+        var hadCardiacDrift = false
         var hadExplicitDriftTag = false
         var driftBPM = 0
-        if hadCardiacDrift {
+        if recentDriftRecord != nil && readiness.triggers.contains(.cardiacDrift) {
+            hadCardiacDrift = true
             hadExplicitDriftTag = true
             driftBPM = 18
         }
-        if let recent = recentRun {
+        if let recent = recentDriftRecord ?? recentRun {
             let hasExplicitTag = recent.tags.contains(where: {
                 $0.localizedCaseInsensitiveContains("cardiacdrift")
                     || $0.localizedCaseInsensitiveContains("fatiguedrift")
@@ -578,14 +879,15 @@ enum SessionSynthesisEngine {
                 driftBPM = max(18, driftBPM)
             }
 
+            let isStandaloneDrill = (recent.primerSegmentEndOffsetSeconds == nil) || recent.isPrimerWorkout
             let isIntervalOrTempo = recent.runType == "Intervals"
                 || recent.runType == "Tempo"
                 || recent.runType == "Tempo Run"
                 || recent.runType == "Fartlek"
-                || recent.prescribedDrillName == "Tempo Surges"
-                || recent.prescribedDrillName == "10K Threshold Surges"
-                || recent.prescribedDrillName == "5K Rhythm Intervals"
-                || recent.tags.contains(where: { $0.contains("Surges") || $0.contains("Intervals") })
+                || (isStandaloneDrill && (recent.prescribedDrillName == "Tempo Surges"
+                    || recent.prescribedDrillName == "10K Threshold Surges"
+                    || recent.prescribedDrillName == "5K Rhythm Intervals"
+                    || recent.tags.contains(where: { $0.contains("Surges") || $0.contains("Intervals") })))
 
             let splits = recent.splits
             let splitTuples = splits.map { (pace: $0.paceSecondsPerKm, hr: Int($0.avgHeartRate.rounded())) }
@@ -600,52 +902,36 @@ enum SessionSynthesisEngine {
         }
 
         // 48-hour quality stimulus check
-        let cal = Calendar.current
-        let startOfToday = cal.startOfDay(for: now)
-        let twoDaysAgo = cal.date(byAdding: .day, value: -2, to: startOfToday) ?? now.addingTimeInterval(-48 * 3600)
-        let qualityRunTypes: Set<String> = [
-            "Intervals", "Tempo", "Tempo Run", "Fartlek", "Pyramids", "Hill Repeats", "Progression Run", "Progression"
-        ]
-        let qualityDrillNames: Set<String> = [
-            "Tempo Surges", "10K Threshold Surges", "5K Rhythm Intervals", "Strides", "Cadence Pyramids", "Rhythm Intervals"
-        ]
-
-        let hadRecentQualityStimulus = runRecords.contains { run in
-            guard !run.isDeleted && run.date <= now && run.date >= twoDaysAgo else { return false }
-            if isShortPrimerWorkout(run) && run.percentZone4 < 0.25 {
-                return false
-            }
-            let isQualityType = qualityRunTypes.contains(run.detectedTypeRaw)
-                || run.detectedTypeRaw.localizedCaseInsensitiveContains("Interval")
-                || run.detectedTypeRaw.localizedCaseInsensitiveContains("Tempo")
-            let isQualityDrill = run.prescribedDrillName.map { drill in
-                qualityDrillNames.contains(drill)
-                    || drill.localizedCaseInsensitiveContains("Surges")
-                    || drill.localizedCaseInsensitiveContains("Intervals")
-            } ?? false
-            let hasSignificantZone4 = run.percentZone4 >= 0.25 && run.duration >= 900
-            let hasQualityTag = run.framboiseTags.contains(where: {
-                $0.localizedCaseInsensitiveContains("Surges") || $0.localizedCaseInsensitiveContains("Intervals")
-            })
-            return isQualityType || isQualityDrill || hasSignificantZone4 || hasQualityTag
-        }
+        let hadRecentQualityStimulus = SessionSynthesisCore.hasRecentQualityStimulus(runs: synthesisSamples, withinHours: 48.0, of: now)
 
         // 7-day stimulus & recovery clock evaluation
-        let snapshots = runRecords.filter { !$0.isDeleted && $0.date <= now }.map(ReadinessRunSnapshot.init(run:))
+        let cal = Calendar.current
+        let snapshots = activeRuns.map(ReadinessRunSnapshot.init(run:))
         let recoveryTimeline = RecoveryTimeline.build(runs: snapshots, readiness: readiness, now: now)
-        let sevenDaysAgo = cal.date(byAdding: .day, value: -7, to: now) ?? now.addingTimeInterval(-7 * 24 * 3600)
-        let hardSessionsLast7d = runRecords.filter { run in
-            guard !run.isDeleted && run.date <= now && run.date >= sevenDaysAgo else { return false }
-            let hasDrillTag = run.framboiseTags.contains("prescribedDrill") || run.prescribedDrillName != nil
-            if (hasDrillTag || run.duration <= 1200) && run.percentZone4 < 0.25 {
-                return false
-            }
-            return (run.percentZone4 >= 0.35 || run.detectedTypeRaw == "Intervals" || run.detectedTypeRaw == "Fartlek" || run.detectedTypeRaw == "Tempo Run" || run.detectedTypeRaw == "Pyramids" || run.detectedTypeRaw == "Hill Repeats" || run.detectedTypeRaw == "Progression Run" || run.detectedTypeRaw == "Progression")
+        let sevenDaysAgo = cal.date(byAdding: .day, value: -7, to: now) ?? now.addingTimeInterval(-7 * 86400.0)
+        let hardSessionsLast7d = synthesisSamples.filter { sample in
+            guard sample.date >= sevenDaysAgo && sample.date <= now else { return false }
+            if sample.isPrimer && sample.percentZone4 < 0.25 { return false }
+            let dt = sample.detectedType.lowercased()
+            let isQuality = dt.contains("interval") || dt.contains("fartlek") || dt.contains("tempo") || dt.contains("pyramid") || dt.contains("progression") || dt.contains("surge")
+            return sample.percentZone4 >= 0.35 || isQuality
         }.count
-        let readyForQuality = (readiness.state == .productive) && !hadCardiacDrift && recoveryTimeline.readyForHard && (hardSessionsLast7d < 2) && !hadRecentQualityStimulus
+        let trajectory = SessionSynthesisCore.evaluate30DayTrajectory(from: synthesisSamples, now: now)
+        let shouldDowngradeStrain = SessionSynthesisCore.shouldDowngradeForStrain(
+            readinessState: readiness.state.rawValue,
+            trajectoryVerdict: trajectory.verdict,
+            hadCardiacDrift: hadCardiacDrift,
+            subjectiveDistress: subjectiveDistress
+        )
+        let readyForQuality = !shouldDowngradeStrain
+            && (readiness.state == .productive)
+            && recoveryTimeline.readyForHard
+            && (hardSessionsLast7d < 2)
+            && !hadRecentQualityStimulus
 
         let sessionTitle: String
         let paceBand: String
+        let paceRange: PaceRange
         let hrCap: String
         let cadenceFloor: Int
         let rationale: String
@@ -659,14 +945,15 @@ enum SessionSynthesisEngine {
         let mainRunDurationMinutes: Int
 
         // Biomechanical Limiter Detection on Recent Run (Closed-Loop Primer Selection)
+        let limiterRun = recentRun ?? activeRuns.sorted(by: { $0.date > $1.date }).first
         let limiters = SessionSynthesisCore.detectRecentLimiters(
-            verticalRatio: recentRun?.verticalRatio,
-            verticalOscillationCm: recentRun?.workingAvgVerticalOscillation ?? recentRun?.rawAvgVerticalOscillation,
-            cadenceSPM: recentRun?.workingAvgCadence ?? 0.0,
+            verticalRatio: limiterRun?.verticalRatio,
+            verticalOscillationCm: limiterRun?.workingAvgVerticalOscillation ?? limiterRun?.rawAvgVerticalOscillation,
+            cadenceSPM: limiterRun?.workingAvgCadence ?? 0.0,
             cadenceFloor: calibratedCadenceFloor,
-            hasCadenceFadeTag: recentRun?.framboiseTags.contains(FramboiseReadinessTag.cadenceFade) ?? false,
-            cadenceSlope: recentRun?.cadenceSlope,
-            splitCadences: recentRun?.splits.map(\.avgCadence) ?? []
+            hasCadenceFadeTag: limiterRun?.framboiseTags.contains(FramboiseReadinessTag.cadenceFade) ?? false,
+            cadenceSlope: limiterRun?.cadenceSlope,
+            splitCadences: limiterRun?.splits.map(\.avgCadence) ?? []
         )
         let recentHadExcessiveBounce = limiters.hadExcessiveBounce
         let recentHadCadenceFade = limiters.hadCadenceFade
@@ -704,7 +991,8 @@ enum SessionSynthesisEngine {
                 recoveryHoursRemaining: remainingHours,
                 hasRecentLongRun: false,
                 consecutiveRunDays: streakSummary.consecutiveRunDays,
-                isTomorrowRest: true
+                isTomorrowRest: true,
+                subjectiveDistress: subjectiveDistress
             )
 
             return PrescribedDailySession(
@@ -738,17 +1026,21 @@ enum SessionSynthesisEngine {
             )
         }
 
-        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: basePace, activeGoal: activeGoal)
+        let fitnessAnchorPace = resolveFitnessAnchorPace(from: runRecords, priorTo: now, fallbackBaselinePace: basePace)
+        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: fitnessAnchorPace, activeGoal: activeGoal)
 
-        if readiness.state == .acuteFatigue || hadCardiacDrift {
-            readinessStatus = hadCardiacDrift
-                ? "Active Recovery Window (Post-\(recentRun?.detectedTypeRaw ?? "Workout") Drift)"
-                : "Active Recovery Window (Acute Fatigue)"
+        if readiness.state == .acuteFatigue || hadCardiacDrift || subjectiveDistress {
+            readinessStatus = subjectiveDistress
+                ? "Subjective Distress Override (Recovery Prescribed)"
+                : (hadCardiacDrift
+                    ? "Active Recovery Window (Post-\(recentRun?.detectedTypeRaw ?? "Workout") Drift)"
+                    : "Active Recovery Window (Acute Fatigue)")
 
             sessionTitle = "Zone 1 Active Recovery Flush"
             mainRunDurationMinutes = 20
             mainSessionTemplateId = .recoveryJog
-            paceBand = zones.zone1Recovery.formatted(useMetric: useMetric)
+            paceRange = zones.zone1Recovery
+            paceBand = paceRange.formatted(useMetric: useMetric)
             hrCap = "HR: < \(ceilings?.zone1RecoveryBPM ?? 135) BPM"
             cadenceFloor = max(140, calibratedCadenceFloor - 6)
 
@@ -763,9 +1055,11 @@ enum SessionSynthesisEngine {
                     return "promotes muscular recovery without cardiovascular strain for your \(activeGoal) progression"
                 }
             }()
-            rationale = hadCardiacDrift
-                ? "\(recentRef) banked your speed work for the week, but drove +\(driftBPM) BPM cardiac drift. Today \(goalPhrasing) with a short Zone 1 flush while keeping your heart rate strictly capped."
-                : "Recent high-load training requires active recovery to consolidate neuromuscular adaptations while protecting your mechanics."
+            rationale = subjectiveDistress
+                ? "Subjective distress reported. Today focuses strictly on gentle active recovery to prioritize safety."
+                : (hadCardiacDrift
+                    ? "\(recentRef) banked your speed work for the week, but drove +\(driftBPM) BPM cardiac drift. Today \(goalPhrasing) with a short Zone 1 flush while keeping your heart rate strictly capped."
+                    : "Recent high-load training requires active recovery to consolidate neuromuscular adaptations while protecting your mechanics.")
 
             primerDrillId = .cadencePyramids
             primerTitle = "Cadence Pyramids"
@@ -777,7 +1071,8 @@ enum SessionSynthesisEngine {
             sessionTitle = "Zone 2 Easy Aerobic Maintenance"
             mainRunDurationMinutes = 30
             mainSessionTemplateId = .zone2Run
-            paceBand = zones.zone2AerobicBase.formatted(useMetric: useMetric)
+            paceRange = zones.zone2AerobicBase
+            paceBand = paceRange.formatted(useMetric: useMetric)
             hrCap = "HR: < \(ceilings?.zone2BaseBPM ?? 150) BPM"
             cadenceFloor = calibratedCadenceFloor
 
@@ -788,6 +1083,24 @@ enum SessionSynthesisEngine {
             primerWork = "3 x 20 sec strides • 90 sec walk"
             primerDuration = "12m 30s"
             isTrimmed = true
+        } else if trajectory.verdict == .easeUp {
+            readinessStatus = "Cumulative Strain (Ease Up on Volume)"
+            sessionTitle = "Zone 2 Easy Aerobic Maintenance"
+            let (_, baseMins) = aerobicDurationForExperience(experienceLevel)
+            mainRunDurationMinutes = max(20, Int((Double(baseMins) * 0.80).rounded()))
+            mainSessionTemplateId = .zone2Run
+            paceRange = zones.zone2AerobicBase
+            paceBand = paceRange.formatted(useMetric: useMetric)
+            hrCap = "HR: < \(ceilings?.zone2BaseBPM ?? 150) BPM"
+            cadenceFloor = calibratedCadenceFloor
+
+            rationale = "Cumulative strain detected across your 30-day efficiency trend. Volume and intensity are downgraded to easy aerobic maintenance to absorb fatigue safely."
+
+            primerDrillId = recentHadCadenceFade ? .rhythmIntervals : .cadencePyramids
+            primerTitle = primerDrillId == .rhythmIntervals ? "Rhythm Intervals" : "Cadence Pyramids"
+            primerWork = "2 x 30 sec work • 45 sec walk • Moderate / Zone 3"
+            primerDuration = "7 min"
+            isTrimmed = true
         } else if readyForQuality {
             // Cleared for Quality Stimulus
             readinessStatus = "Productive Training (Ready for Quality)"
@@ -797,7 +1110,8 @@ enum SessionSynthesisEngine {
                 sessionTitle = "5K Rhythm Intervals"
                 mainRunDurationMinutes = 30
                 mainSessionTemplateId = .rhythmIntervals
-                paceBand = zones.zone5Interval.formatted(useMetric: useMetric)
+                paceRange = zones.zone5Interval
+                paceBand = paceRange.formatted(useMetric: useMetric)
                 hrCap = "HR: < \(ceilings?.zone5IntervalBPM ?? 168) BPM"
                 cadenceFloor = max(160, calibratedCadenceFloor)
                 rationale = "Cleared for quality work. Today targets your 5K race pace turnover with crisp aerobic interval reps."
@@ -810,7 +1124,8 @@ enum SessionSynthesisEngine {
                 sessionTitle = "10K Threshold Surges"
                 mainRunDurationMinutes = 35
                 mainSessionTemplateId = .tempoSurges
-                paceBand = zones.zone4Threshold.formatted(useMetric: useMetric)
+                paceRange = zones.zone4Threshold
+                paceBand = paceRange.formatted(useMetric: useMetric)
                 hrCap = "HR: < \(ceilings?.zone4TempoBPM ?? 165) BPM"
                 cadenceFloor = max(155, calibratedCadenceFloor)
                 rationale = "Cleared for quality work. Today targets lactate threshold resistance with controlled tempo surges."
@@ -824,7 +1139,8 @@ enum SessionSynthesisEngine {
                     sessionTitle = "Lactate Threshold Tempo Surges"
                     mainRunDurationMinutes = 35
                     mainSessionTemplateId = .tempoSurges
-                    paceBand = zones.zone4Threshold.formatted(useMetric: useMetric)
+                    paceRange = zones.zone4Threshold
+                    paceBand = paceRange.formatted(useMetric: useMetric)
                     hrCap = "HR: < \(ceilings?.zone4TempoBPM ?? 162) BPM"
                     cadenceFloor = calibratedCadenceFloor
                     rationale = "Cleared for quality work. Today introduces threshold surges to elevate metabolic efficiency toward \(activeGoal)."
@@ -839,7 +1155,8 @@ enum SessionSynthesisEngine {
                     let (_, mins) = aerobicDurationForExperience(experienceLevel)
                     mainRunDurationMinutes = mins
                     mainSessionTemplateId = .zone2Run
-                    paceBand = zones.zone2AerobicBase.formatted(useMetric: useMetric)
+                    paceRange = zones.zone2AerobicBase
+                    paceBand = paceRange.formatted(useMetric: useMetric)
                     hrCap = "HR: < \(ceilings?.zone2BaseBPM ?? 152) BPM"
                     cadenceFloor = calibratedCadenceFloor
                     rationale = "Quality stimulus already banked for the week. Today maintains polarized aerobic development at conversational pace toward \(activeGoal)."
@@ -855,7 +1172,8 @@ enum SessionSynthesisEngine {
                 let (_, mins) = aerobicDurationForExperience(experienceLevel)
                 mainRunDurationMinutes = mins
                 mainSessionTemplateId = .zone2Run
-                paceBand = zones.zone2AerobicBase.formatted(useMetric: useMetric)
+                paceRange = zones.zone2AerobicBase
+                paceBand = paceRange.formatted(useMetric: useMetric)
                 hrCap = "HR: < \(ceilings?.zone2BaseBPM ?? 152) BPM"
                 cadenceFloor = calibratedCadenceFloor
                 var baseRationale = "Aerobic foundation primed. Build continuous capillary density and fat oxidation capacity toward \(activeGoal)."
@@ -896,7 +1214,8 @@ enum SessionSynthesisEngine {
             }
 
             mainSessionTemplateId = .zone2Run
-            paceBand = zones.zone2AerobicBase.formatted(useMetric: useMetric)
+            paceRange = zones.zone2AerobicBase
+            paceBand = paceRange.formatted(useMetric: useMetric)
             hrCap = "HR: < \(ceilings?.zone2BaseBPM ?? 152) BPM"
             cadenceFloor = calibratedCadenceFloor
             var polarizedRationale = hadRecentQualityStimulus
@@ -916,7 +1235,7 @@ enum SessionSynthesisEngine {
         }
 
         let resolvedTodayReadiness: ReadinessState = {
-            if readiness.state == .acuteFatigue || hadCardiacDrift {
+            if readiness.state == .acuteFatigue || hadCardiacDrift || subjectiveDistress || trajectory.verdict == .easeUp {
                 return .acuteFatigue
             } else if readiness.state == .deload {
                 return .deload
@@ -927,15 +1246,16 @@ enum SessionSynthesisEngine {
 
         let primerTarget = targetCadenceBand(for: primerDrillId, state: resolvedTodayReadiness, baseCadence: baseCadence)
 
-        let isRecovery = (readiness.state == .acuteFatigue || hadCardiacDrift)
+        let isRecovery = (readiness.state == .acuteFatigue || hadCardiacDrift || subjectiveDistress || trajectory.verdict == .easeUp)
 
         // Deterministically compute exact primer duration directly from biomechanical phase geometry
+        let isIndoorPreferred = UserDefaults.standard.bool(forKey: "preferredWorkoutIsIndoor")
         let dynamicPrimer = PreRunDrill(
             id: primerDrillId,
             previousCadence: calibratedCadenceFloor,
             targetCadence: primerTarget,
             readinessState: resolvedTodayReadiness,
-            isIndoor: false
+            isIndoor: isIndoorPreferred
         )
         let totalPrimerSecs = dynamicPrimer.totalPhasesDurationSeconds
         let primerMins = totalPrimerSecs / 60
@@ -952,13 +1272,14 @@ enum SessionSynthesisEngine {
             recoveryHoursRemaining: recoveryTimeline.readyForHard ? 0 : (recoveryTimeline.requiredHours - (recoveryTimeline.hoursSinceLastHard ?? 0)),
             hasRecentLongRun: runRecords.contains(where: { !$0.isDeleted && $0.date <= now && $0.date >= threeDaysAgo && ($0.detectedTypeRaw == "Long Run" || $0.totalDistanceMeters >= 12000.0) }),
             consecutiveRunDays: streakSummary.consecutiveRunDays,
-            isTomorrowRest: false
+            isTomorrowRest: false,
+            subjectiveDistress: subjectiveDistress
         )
 
         let todayIntent: DailySessionIntent = {
             if streakSummary.shouldRecommendRestDay {
                 return .fullRest
-            } else if readiness.state == .acuteFatigue || hadCardiacDrift {
+            } else if readiness.state == .acuteFatigue || hadCardiacDrift || subjectiveDistress {
                 return .recoveryFlush
             } else {
                 return .train
@@ -982,9 +1303,13 @@ enum SessionSynthesisEngine {
             cadenceFloor: cadenceFloor,
             groundedRationale: rationale,
             readinessStateText: readinessStatus,
-            readinessTriggerLead: hadCardiacDrift
-                ? "\(relativeWorkoutReference(for: recentRun?.date, relativeTo: now, workoutType: "run")) exhibited +\(driftBPM) BPM cardiac drift."
-                : nil,
+            readinessTriggerLead: subjectiveDistress
+                ? "Subjective distress reported within trailing 48 hours."
+                : (hadCardiacDrift
+                    ? "\(relativeWorkoutReference(for: recentRun?.date, relativeTo: now, workoutType: "run")) exhibited +\(driftBPM) BPM cardiac drift."
+                    : (trajectory.verdict == .easeUp
+                        ? "Cumulative Strain — 30-day efficiency trend suggests easing volume."
+                        : nil)),
             primerDrillId: primerDrillId,
             primerDrillTitle: primerTitle,
             primerTargetCadence: primerTarget,
@@ -1000,7 +1325,8 @@ enum SessionSynthesisEngine {
             dayLabel: "Today",
             isToday: true,
             readinessState: resolvedTodayReadiness,
-            athleteBaselineCadence: baseCadence
+            athleteBaselineCadence: baseCadence,
+            paceRange: paceRange
         )
     }
 
@@ -1030,7 +1356,9 @@ enum SessionSynthesisEngine {
     private static func synthesizeTomorrowPrescription(
         todayRun: RunRecord,
         runRecords: [RunRecord],
-        context: SynthesisContext
+        context: SynthesisContext,
+        cumulativeLoad: SessionSynthesisCore.CumulativeDailyLoad? = nil,
+        subjectiveDistress: Bool = false
     ) -> PrescribedDailySession {
         let weightedBase = computeWeightedBaseline(from: runRecords, priorTo: todayRun.date)
         let rollingBasePace = weightedBase.pace
@@ -1081,7 +1409,8 @@ enum SessionSynthesisEngine {
                 recoveryHoursRemaining: 24.0,
                 hasRecentLongRun: false,
                 consecutiveRunDays: streakSummary.consecutiveRunDays,
-                isTomorrowRest: true
+                isTomorrowRest: true,
+                subjectiveDistress: subjectiveDistress
             )
 
             return PrescribedDailySession(
@@ -1114,6 +1443,17 @@ enum SessionSynthesisEngine {
         }
 
         let wasHardSession: Bool = {
+            if subjectiveDistress {
+                return true
+            }
+            if let load = cumulativeLoad {
+                if load.hasHighIntensityOrLongDuration {
+                    return true
+                }
+                if load.maxPercentZone4 >= 0.20 {
+                    return true
+                }
+            }
             if isShortPrimerWorkout(todayRun) && todayRun.percentZone4 < 0.25 {
                 return false
             }
@@ -1122,9 +1462,10 @@ enum SessionSynthesisEngine {
                 || todayRun.detectedTypeRaw == "Fartlek"
                 || todayRun.detectedTypeRaw == "Tempo Run"
                 || todayRun.detectedTypeRaw == "Tempo"
-            let isHardDrill = todayRun.prescribedDrillName.map {
+            let isStandaloneDrill = (todayRun.primerSegmentEndOffsetSeconds == nil) || todayRun.isPrimerWorkout
+            let isHardDrill = isStandaloneDrill && (todayRun.prescribedDrillName.map {
                 $0.localizedCaseInsensitiveContains("Surges") || $0.localizedCaseInsensitiveContains("Intervals")
-            } ?? false
+            } ?? false)
             return isHardType || isHardDrill
         }()
 
@@ -1132,7 +1473,12 @@ enum SessionSynthesisEngine {
         let (_, aerobicMins) = aerobicDurationForExperience(context.experienceLevel)
         let mainRunDurationMinutes = wasHardSession ? 20 : aerobicMins
 
-        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: basePace, activeGoal: context.activeGoal)
+        let tomorrowAnchorPace = resolveFitnessAnchorPace(
+            from: runRecords,
+            priorTo: todayRun.date,
+            fallbackBaselinePace: basePace
+        )
+        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: tomorrowAnchorPace, activeGoal: context.activeGoal)
         let paceBand = wasHardSession
             ? zones.zone1Recovery.formatted(useMetric: context.useMetric)
             : zones.zone2AerobicBase.formatted(useMetric: context.useMetric)
@@ -1181,12 +1527,13 @@ enum SessionSynthesisEngine {
         let tomorrowReadinessState: ReadinessState = wasHardSession ? .acuteFatigue : .productive
         let primerTarget = targetCadenceBand(for: primerDrillId, state: tomorrowReadinessState, baseCadence: baseCadence)
 
+        let isIndoorPreferred = UserDefaults.standard.bool(forKey: "preferredWorkoutIsIndoor")
         let tomorrowPrimerDrill = PreRunDrill(
             id: primerDrillId,
             previousCadence: calibratedCadenceFloor,
             targetCadence: primerTarget,
             readinessState: wasHardSession ? .acuteFatigue : .productive,
-            isIndoor: false
+            isIndoor: isIndoorPreferred
         )
         let totalTomorrowPrimerSecs = tomorrowPrimerDrill.generatePhases().reduce(0) { $0 + $1.durationSeconds }
         let tomorrowPrimerMins = totalTomorrowPrimerSecs / 60
@@ -1206,7 +1553,8 @@ enum SessionSynthesisEngine {
             recoveryHoursRemaining: wasHardSession ? 48.0 : 0.0,
             hasRecentLongRun: false,
             consecutiveRunDays: streakSummary.consecutiveRunDays,
-            isTomorrowRest: false
+            isTomorrowRest: false,
+            subjectiveDistress: subjectiveDistress
         )
 
         let totalTomorrowMins = (tomorrowIntent == .fullRest) ? 0 : (tomorrowPrimerMins + mainRunDurationMinutes)
@@ -1226,7 +1574,16 @@ enum SessionSynthesisEngine {
             cadenceFloor: cadenceFloor,
             groundedRationale: rationale,
             readinessStateText: wasHardSession ? "Scheduled Active Recovery Window" : "Aerobic Progression",
-            readinessTriggerLead: wasHardSession ? "Today's \(todayRun.detectedTypeRaw) generated substantial training load." : nil,
+            readinessTriggerLead: {
+                guard wasHardSession else { return nil }
+                if subjectiveDistress {
+                    return "Subjective distress override applied."
+                }
+                if let load = cumulativeLoad, load.runCount > 1 {
+                    return "Today's \(load.runCount) sessions generated substantial cumulative training load (\(Int(load.totalDurationSeconds / 60)) min)."
+                }
+                return "Today's \(todayRun.detectedTypeRaw) generated substantial training load."
+            }(),
             primerDrillId: primerDrillId,
             primerDrillTitle: primerTitle,
             primerTargetCadence: primerTarget,
@@ -1297,7 +1654,186 @@ enum SessionSynthesisEngine {
             letterGrade: grade,
             isIndoor: run.isIndoor ?? false,
             isPrimerDrill: isPrimer,
-            additionalCompletedRuns: []
+            additionalCompletedRuns: [],
+            sourceRunRecordID: run.id
+        )
+    }
+
+    @MainActor
+    private static func buildSnapshots(
+        from run: RunRecord,
+        baselineCadence: Double? = nil,
+        useMetric: Bool
+    ) -> [RunRecordSnapshot] {
+        guard let offset = run.primerSegmentEndOffsetSeconds, offset > 0 else {
+            return [buildSnapshot(from: run, useMetric: useMetric)]
+        }
+        let primerSnap = buildPrimerSliceSnapshot(
+            from: run,
+            primerEndOffset: offset,
+            baselineCadence: baselineCadence,
+            useMetric: useMetric
+        )
+        let mainDur = max(0.0, run.duration - offset)
+        guard mainDur >= 300.0 else {
+            return [primerSnap]
+        }
+        let mainSnap = buildMainRunSliceSnapshot(from: run, primerEndOffset: offset, useMetric: useMetric)
+        return [primerSnap, mainSnap]
+    }
+
+    private static func derivedPrimerSnapshotID(from runID: UUID) -> UUID {
+        var uuidBytes = runID.uuid
+        uuidBytes.15 ^= 0x01
+        return UUID(uuid: uuidBytes)
+    }
+
+    private static func slicedPrimerAndMainDistances(from run: RunRecord, primerEndOffset: Double) -> (primerMeters: Double, mainMeters: Double) {
+        let totalMeters = run.totalDistanceMeters > 0 ? run.totalDistanceMeters : run.effectiveWorkingDistanceMeters
+        if !run.buckets.isEmpty {
+            let split = TelemetrySliceCore.splitBuckets(
+                run.buckets.map { $0.toTelemetryBucket() },
+                atOffsetSeconds: primerEndOffset,
+                workoutStart: run.date
+            )
+            let pDist = split.primer.map(\.distanceMeters).reduce(0, +)
+            let mDist = split.mainRun.map(\.distanceMeters).reduce(0, +)
+            if pDist > 0 || mDist > 0 {
+                return (pDist, mDist)
+            }
+        }
+        guard run.duration > 0 else { return (totalMeters, 0.0) }
+        let ratio = min(1.0, max(0.0, primerEndOffset / run.duration))
+        let pDist = totalMeters * ratio
+        return (pDist, max(0.0, totalMeters - pDist))
+    }
+
+    private static func formatSnapshotDurationAndDistance(
+        durationSeconds: Double,
+        distanceMeters: Double,
+        useMetric: Bool
+    ) -> (duration: String, distance: String) {
+        let durMin = max(0, Int(durationSeconds)) / 60
+        let durSec = max(0, Int(durationSeconds)) % 60
+        let durStr = String(format: "%d:%02d", durMin, durSec)
+        let distStr = useMetric
+            ? String(format: "%.2f km", distanceMeters / 1000.0)
+            : String(format: "%.2f mi", distanceMeters / 1609.344)
+        return (durStr, distStr)
+    }
+
+    @MainActor
+    private static func buildPrimerSliceSnapshot(
+        from run: RunRecord,
+        primerEndOffset: Double,
+        baselineCadence: Double? = nil,
+        useMetric: Bool
+    ) -> RunRecordSnapshot {
+        let primerDur = min(run.duration, primerEndOffset)
+        let (primerMeters, _) = slicedPrimerAndMainDistances(from: run, primerEndOffset: primerEndOffset)
+        let formatted = formatSnapshotDurationAndDistance(
+            durationSeconds: primerDur,
+            distanceMeters: primerMeters,
+            useMetric: useMetric
+        )
+        let prefix = (run.isIndoor == true) ? "Indoor " : ""
+        let drillTitle = run.prescribedDrillName ?? "Pre-Run Primer"
+        let resolvedDrill = PreRunDrillId.resolve(from: drillTitle)
+        let grade: String = {
+            guard let drillId = resolvedDrill else { return "A" }
+            let adherence = DrillExecutionScorecard.calculateAdherence(
+                runRecord: run,
+                drillId: drillId,
+                baselineCadence: baselineCadence
+            )
+            switch adherence.tier {
+            case .exceeded: return "A+"
+            case .met: return "A"
+            case .partiallyMet: return "B"
+            case .notMet: return "C"
+            }
+        }()
+        let hasMainRemainder = max(0.0, run.duration - primerEndOffset) >= 300.0
+        return RunRecordSnapshot(
+            id: hasMainRemainder ? derivedPrimerSnapshotID(from: run.id) : run.id,
+            date: run.date,
+            workoutType: "\(prefix)\(drillTitle)",
+            durationFormatted: formatted.duration,
+            distanceFormatted: formatted.distance,
+            letterGrade: grade,
+            isIndoor: run.isIndoor ?? false,
+            isPrimerDrill: true,
+            additionalCompletedRuns: [],
+            sourceRunRecordID: run.id
+        )
+    }
+
+    @MainActor
+    private static func buildMainRunSliceSnapshot(
+        from run: RunRecord,
+        primerEndOffset: Double,
+        useMetric: Bool
+    ) -> RunRecordSnapshot {
+        let mainDur = max(0.0, run.duration - primerEndOffset)
+        let (_, mainMeters) = slicedPrimerAndMainDistances(from: run, primerEndOffset: primerEndOffset)
+        let formatted = formatSnapshotDurationAndDistance(
+            durationSeconds: mainDur,
+            distanceMeters: mainMeters,
+            useMetric: useMetric
+        )
+        let prefix = (run.isIndoor == true) ? "Indoor " : ""
+        let (mainCadence, mainPercentZone4): (Int, Double) = {
+            guard !run.buckets.isEmpty else {
+                return (Int(run.workingAvgCadence.rounded()), run.percentZone4)
+            }
+            let split = TelemetrySliceCore.splitBuckets(
+                run.buckets.map { $0.toTelemetryBucket() },
+                atOffsetSeconds: primerEndOffset,
+                workoutStart: run.date
+            )
+            let trimmed = FramboiseCore.filterRunningSamples(buckets: split.mainRun)
+            let working = FramboiseCore.calculateWorkingAverages(
+                trimmed: trimmed,
+                rawWorkoutDuration: mainDur,
+                rawWorkoutDistance: mainMeters,
+                originalBucketCount: split.mainRun.count,
+                rawAvgStrideLength: nil
+            )
+            let resolvedCadence = Int((working.workingCadence > 0 ? working.workingCadence : run.workingAvgCadence).rounded())
+            let resolvedZ4: Double = {
+                guard !trimmed.isEmpty, trimmed.contains(where: { $0.heartRateBPM > 0 }) else {
+                    return run.percentZone4
+                }
+                let ceilings = calibratedCeilings(for: run)
+                let maxHR = ceilings.map { Double($0.zone4TempoBPM) / 0.85 } ?? 190.0
+                return FramboiseCore.calculatePercentZone4(bucketHRs: trimmed.map(\.heartRateBPM), maxHR: maxHR)
+            }()
+            return (resolvedCadence, resolvedZ4)
+        }()
+        let gradeInput = RunGradeInput(
+            type: run.detectedTypeRaw,
+            isHard: run.detectedTypeRaw.localizedCaseInsensitiveContains("Interval")
+                || run.detectedTypeRaw.localizedCaseInsensitiveContains("Tempo"),
+            percentZone4: mainPercentZone4,
+            cadence: mainCadence,
+            workPaces: [],
+            paceDeltaVsBaseline: nil,
+            hrDeltaVsBaseline: nil,
+            cadenceFade: run.framboiseTags.contains(FramboiseReadinessTag.cadenceFade),
+            cardiacDrift: run.framboiseTags.contains(FramboiseReadinessTag.cardiacDrift)
+        )
+        let grade = RunGrade.evaluate(gradeInput).grade
+        return RunRecordSnapshot(
+            id: run.id,
+            date: run.date.addingTimeInterval(primerEndOffset),
+            workoutType: "\(prefix)\(run.normalizedClassification)",
+            durationFormatted: formatted.duration,
+            distanceFormatted: formatted.distance,
+            letterGrade: grade,
+            isIndoor: run.isIndoor ?? false,
+            isPrimerDrill: false,
+            additionalCompletedRuns: [],
+            sourceRunRecordID: run.id
         )
     }
 
@@ -1325,12 +1861,13 @@ enum SessionSynthesisEngine {
         if targetDay == today {
             switch dailyState {
             case .preRun(let session):
+                let mins = session.isRestDay ? 0 : (session.completedPrimerRun != nil ? session.remainingDurationMinutes : session.totalDurationMinutes)
                 return PlannedSession(
                     kind: session.isRestDay ? .rest : .run,
                     intent: session.intent,
                     title: session.sessionTitle,
-                    minutesLow: session.isRestDay ? 0 : session.totalDurationMinutes,
-                    minutesHigh: session.isRestDay ? 0 : session.totalDurationMinutes,
+                    minutesLow: mins,
+                    minutesHigh: mins,
                     paceBand: session.isRestDay ? nil : session.paceBand,
                     hrCap: session.hrCap,
                     cadenceFloor: session.cadenceFloor > 0 ? session.cadenceFloor : nil,
@@ -1388,7 +1925,8 @@ enum SessionSynthesisEngine {
                 let resolvedPaceBand: String? = {
                     if isRest { return nil }
                     let weightedBase = computeWeightedBaseline(from: runRecords, priorTo: now)
-                    let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: weightedBase.pace, activeGoal: activeGoal)
+                    let anchorPace = resolveFitnessAnchorPace(from: runRecords, priorTo: now, fallbackBaselinePace: weightedBase.pace)
+                    let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: anchorPace, activeGoal: activeGoal)
                     if title.contains("Recovery Flush") {
                         return zones.zone1Recovery.formatted(useMetric: useMetric)
                     } else if title.contains("Threshold") || title.contains("Surges") || title.contains("Tempo") {
@@ -1423,12 +1961,13 @@ enum SessionSynthesisEngine {
                 triggers.append("recovery_window")
             }
 
+            let mins = tomorrowSession.isRestDay ? 0 : (tomorrowSession.completedPrimerRun != nil ? tomorrowSession.remainingDurationMinutes : tomorrowSession.totalDurationMinutes)
             return PlannedSession(
                 kind: tomorrowSession.isRestDay ? .rest : .run,
                 intent: tomorrowSession.intent,
                 title: tomorrowSession.sessionTitle,
-                minutesLow: tomorrowSession.isRestDay ? 0 : tomorrowSession.totalDurationMinutes,
-                minutesHigh: tomorrowSession.isRestDay ? 0 : tomorrowSession.totalDurationMinutes,
+                minutesLow: mins,
+                minutesHigh: mins,
                 paceBand: tomorrowSession.isRestDay ? nil : tomorrowSession.paceBand,
                 hrCap: tomorrowSession.hrCap,
                 cadenceFloor: tomorrowSession.cadenceFloor > 0 ? tomorrowSession.cadenceFloor : nil,
@@ -1465,7 +2004,8 @@ enum SessionSynthesisEngine {
         if template.kind == .rest { return template }
 
         let weightedBase = computeWeightedBaseline(from: runRecords, priorTo: now)
-        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: weightedBase.pace, activeGoal: activeGoal)
+        let anchorPace = resolveFitnessAnchorPace(from: runRecords, priorTo: now, fallbackBaselinePace: weightedBase.pace)
+        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: anchorPace, activeGoal: activeGoal)
         let spec = SessionHorizonCore.templateSpecForWeekday(
             weekday: weekday,
             activeGoal: activeGoal,
@@ -1546,17 +2086,11 @@ enum SessionSynthesisEngine {
         let isRest = spec.kind == "rest"
         let paceBand: String? = {
             if isRest { return nil }
-            if activeGoal == "Base Building" {
-                switch spec.intensityZone {
-                case .rest: return nil
-                case .zone1Flush: return "Zone 1 Flush"
-                case .zone2Base: return "Zone 2 Base"
-                case .zone3Steady: return "Zone 3 Steady"
-                case .zone4Tempo: return "Zone 4 Tempo"
-                case .zone5Interval: return "Zone 5 Intervals"
-                }
-            }
-            return nil
+            let matrix = TrainingZoneCore.calculateZones(
+                anchorPaceSecPerKm: profile.baselinePace,
+                activeGoal: activeGoal
+            )
+            return SessionSynthesisCore.resolvePaceBand(for: spec.intensityZone, matrix: matrix, useMetric: useMetric)
         }()
         return PlannedSession(
             kind: isRest ? .rest : .run,
@@ -1581,13 +2115,35 @@ enum SessionSynthesisEngine {
         recoveryHoursRemaining: Double = 0.0,
         hasRecentLongRun: Bool = false,
         consecutiveRunDays: Int = 0,
-        isTomorrowRest: Bool = false
+        isTomorrowRest: Bool = false,
+        subjectiveDistress: Bool = false
     ) -> [MicrocycleDay] {
-        let effectiveProfile = profile ?? RunnerProfile.compute(from: runRecords, now: now)
+        let effectiveProfile = profile ?? RunnerProfile.compute(from: runRecords, trainingGoal: activeGoal, now: now)
         let calendar = Calendar.current
         let startDate = startsAfterTomorrow
             ? (calendar.date(byAdding: .day, value: 2, to: now) ?? now)
             : (calendar.date(byAdding: .day, value: 1, to: now) ?? now)
+
+        let raceTimestamp = UserDefaults.standard.double(forKey: "targetRaceDateTimestamp")
+        let targetRaceDate = raceTimestamp > 0 ? Date(timeIntervalSince1970: raceTimestamp) : nil
+        let finishSeconds = UserDefaults.standard.double(forKey: "targetFinishTimeSeconds")
+        let targetFinishTime = finishSeconds > 0 ? finishSeconds : nil
+        let daysPerWeek = UserDefaults.standard.integer(forKey: "targetDaysPerWeek")
+        let targetDays = daysPerWeek > 0 ? daysPerWeek : nil
+        let preferredLongDay = UserDefaults.standard.integer(forKey: "preferredLongRunWeekday")
+        let preferredWeekday = preferredLongDay > 0 ? preferredLongDay : nil
+
+        let targetDistanceKm: Double? = {
+            if activeGoal.localizedCaseInsensitiveContains("5K") { return 5.0 }
+            if activeGoal.localizedCaseInsensitiveContains("10K") { return 10.0 }
+            if activeGoal.localizedCaseInsensitiveContains("Half") { return 21.0975 }
+            if activeGoal.localizedCaseInsensitiveContains("Marathon") { return 42.195 }
+            return nil
+        }()
+        let targetPaceSecPerKm: Double? = {
+            guard let finish = targetFinishTime, let dist = targetDistanceKm, dist > 0 else { return nil }
+            return finish / dist
+        }()
 
         let context = AthleteSynthesisContext(
             activeGoal: activeGoal,
@@ -1595,11 +2151,20 @@ enum SessionSynthesisEngine {
             useMetric: useMetric,
             userHeightCm: effectiveProfile.userHeightCm,
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            targetDate: targetRaceDate,
+            targetDistanceKm: targetDistanceKm,
+            targetPaceSecPerKm: targetPaceSecPerKm,
+            targetDaysPerWeek: targetDays,
+            preferredLongRunWeekday: preferredWeekday,
+            subjectiveDistress: subjectiveDistress
         )
 
-        let samples = runRecords.map { $0.toSynthesisSample() }
+        let activeRuns = runRecords.filter { !$0.isDeleted }
+        let samples = activeRuns.map { $0.toSynthesisSample() }
         let ceilings = calibratedCeilings(from: runRecords, now: now)
+        let readiness = ReadinessEvaluator.assess(runRecords: runRecords, now: now)
+        let weeklyLoad = SessionSynthesisCore.weeklyRunCountAndMinutes(runs: samples, priorTo: now, calendar: calendar)
 
         let horizon = SessionHorizonCore.synthesizeHorizon(
             startDate: startDate,
@@ -1610,10 +2175,12 @@ enum SessionSynthesisEngine {
             isTomorrowRest: !startsAfterTomorrow && isTomorrowRest,
             hasRecentLongRun: hasRecentLongRun,
             recoveryHoursRemaining: recoveryHoursRemaining,
+            isDeloadActive: readiness.state == .deload,
+            trailingActiveDays: samples.isEmpty ? nil : weeklyLoad.count,
             zone1Ceiling: ceilings?.zone1RecoveryBPM ?? 135,
             zone2Ceiling: ceilings?.zone2BaseBPM ?? 148,
-            zone3Ceiling: ceilings?.zone4TempoBPM ?? 158,
-            zone4Ceiling: ceilings?.zone5IntervalBPM ?? 168
+            zone4TempoCeiling: ceilings?.zone4TempoBPM ?? 158,
+            zone5IntervalCeiling: ceilings?.zone5IntervalBPM ?? 168
         )
 
         return horizon.enumerated().map { index, day in
@@ -1685,7 +2252,20 @@ enum SessionSynthesisEngine {
         runRecords.filter { !$0.isDeleted }.map { run -> SynthesisRunSample in
             var sample = run.toSynthesisSample()
             if let sig = run.signature {
-                let workSegments = sig.phaseSegments.filter { $0.kind == "work" && $0.avgPace > 0 }
+                let scopedPhases: [PhaseSegment] = {
+                    if let offset = run.primerSegmentEndOffsetSeconds,
+                       offset > 0,
+                       max(0.0, run.duration - offset) >= 300.0 {
+                        return TelemetrySliceCore.slicePhaseSegments(
+                            sig.phaseSegments.map { $0.toIntervalPhaseSegment() },
+                            startSeconds: offset,
+                            endSeconds: nil,
+                            shiftToZero: false
+                        ).map(PhaseSegment.init(from:))
+                    }
+                    return sig.phaseSegments
+                }()
+                let workSegments = scopedPhases.filter { $0.kind == "work" && $0.avgPace > 0 }
                 if !workSegments.isEmpty {
                     let totalWorkSec = workSegments.reduce(0.0) { $0 + $1.durationSeconds }
                     if totalWorkSec > 0 {
@@ -1730,5 +2310,32 @@ enum SessionSynthesisEngine {
     static func computeWeightedBaseline(from runRecords: [RunRecord], priorTo date: Date) -> (pace: Double, cadence: Int) {
         let samples = mapToSynthesisSamples(from: runRecords)
         return SessionSynthesisCore.computeWeightedBaseline(from: samples, priorTo: date)
+    }
+
+    /// Resolves a fitness-proximate threshold anchor pace across trailing 30-day working quality/steady runs
+    /// so Zone 4/5 targets match demonstrated capacity rather than easy/recovery averages.
+    static func resolveFitnessAnchorPace(
+        from runRecords: [RunRecord],
+        priorTo date: Date,
+        fallbackBaselinePace: Double
+    ) -> Double {
+        let cal = Calendar(identifier: .gregorian)
+        let thirtyDaysAgo = cal.date(byAdding: .day, value: -30, to: date) ?? date.addingTimeInterval(-30 * 86400)
+        let anchorSamples = mapToSynthesisSamples(from: runRecords)
+            .filter { $0.date >= thirtyDaysAgo && $0.date <= date }
+            .map { sample in
+                TrainingZoneAnchorSample(
+                    workingAvgPaceSecPerKm: sample.workingAvgPaceSecPerKm,
+                    workingAvgHeartRateBPM: sample.workingAvgHeartRateBPM,
+                    percentZone4: sample.percentZone4,
+                    detectedType: sample.detectedType,
+                    durationSeconds: sample.durationSeconds,
+                    isPrimer: sample.isPrimer
+                )
+            }
+        return TrainingZoneCore.resolveFitnessAnchorPace(
+            samples: anchorSamples,
+            fallbackBaselinePaceSecPerKm: fallbackBaselinePace
+        )
     }
 }

@@ -11,6 +11,10 @@ struct UserProfileView: View {
     @AppStorage("userExperienceLevel") private var userExperienceLevel: String = "Auto"
     @AppStorage("userHeightCm") private var userHeightCm: Double = 175.0
     @AppStorage("cachedVO2Max") private var cachedVO2Max: Double = 0.0
+    @AppStorage("targetRaceDateTimestamp") private var targetRaceDateTimestamp: Double = 0
+    @AppStorage("targetFinishTimeSeconds") private var targetFinishTimeSeconds: Double = 0
+    @AppStorage("targetDaysPerWeek") private var targetDaysPerWeek: Int = 0
+    @AppStorage("preferredLongRunWeekday") private var preferredLongRunWeekday: Int = 1
 
     let goalOptions = [
         "5K Race",
@@ -93,6 +97,62 @@ struct UserProfileView: View {
             }
 
             Section(
+                header: Text("Goal Timeline & Schedule"),
+                footer: Text("Runalyst uses your race target date and weekly schedule preferences to synthesize progressive mesocycles and periodized long runs.")
+            ) {
+                Toggle("Target Race Date", isOn: hasTargetRaceDate)
+
+                if targetRaceDateTimestamp > 0 {
+                    DatePicker(
+                        "Race Date",
+                        selection: targetRaceDateBinding,
+                        in: targetRaceDateRange,
+                        displayedComponents: .date
+                    )
+                }
+
+                Picker("Target Finish Time", selection: $targetFinishTimeSeconds) {
+                    ForEach(finishTimeOptions, id: \.seconds) { option in
+                        Text(option.label).tag(option.seconds)
+                    }
+                }
+
+                if targetFinishTimeSeconds > 0 {
+                    Stepper(
+                        value: $targetFinishTimeSeconds,
+                        in: 300...86400,
+                        step: 60
+                    ) {
+                        HStack {
+                            Text("Fine-Tune Time")
+                            Spacer()
+                            Text(formattedFinishTime(targetFinishTimeSeconds))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+
+                Picker("Run Days / Week", selection: $targetDaysPerWeek) {
+                    Text("Auto (Habitual)").tag(0)
+                    Text("3 days / week").tag(3)
+                    Text("4 days / week").tag(4)
+                    Text("5 days / week").tag(5)
+                    Text("6 days / week").tag(6)
+                }
+
+                Picker("Preferred Long Run Day", selection: $preferredLongRunWeekday) {
+                    Text("Sunday").tag(1)
+                    Text("Monday").tag(2)
+                    Text("Tuesday").tag(3)
+                    Text("Wednesday").tag(4)
+                    Text("Thursday").tag(5)
+                    Text("Friday").tag(6)
+                    Text("Saturday").tag(7)
+                }
+            }
+
+            Section(
                 header: Text("Current 30-Day Training Load"),
                 footer: Text("Runalyst automatically tracks your empirical load, cadence floor, and goal readiness from your last 30 days of workout telemetry.")
             ) {
@@ -160,5 +220,106 @@ struct UserProfileView: View {
                 cachedVO2Max = latestVO2
             }
         }
+    }
+
+    private var hasTargetRaceDate: Binding<Bool> {
+        Binding(
+            get: { targetRaceDateTimestamp > 0 },
+            set: { enabled in
+                if enabled {
+                    let defaultDate = Calendar.current.date(byAdding: .weekOfYear, value: 8, to: Date()) ?? Date()
+                    targetRaceDateTimestamp = defaultDate.timeIntervalSince1970
+                } else {
+                    targetRaceDateTimestamp = 0
+                }
+            }
+        )
+    }
+
+    private var targetRaceDateBinding: Binding<Date> {
+        Binding(
+            get: {
+                if targetRaceDateTimestamp > 0 {
+                    return Date(timeIntervalSince1970: targetRaceDateTimestamp)
+                }
+                return Calendar.current.date(byAdding: .weekOfYear, value: 8, to: Date()) ?? Date()
+            },
+            set: { newDate in
+                targetRaceDateTimestamp = newDate.timeIntervalSince1970
+            }
+        )
+    }
+
+    private var targetRaceDateRange: PartialRangeFrom<Date> {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        if targetRaceDateTimestamp > 0 {
+            let savedDate = Date(timeIntervalSince1970: targetRaceDateTimestamp)
+            return min(savedDate, startOfToday)...
+        }
+        return startOfToday...
+    }
+
+    private var finishTimeOptions: [(label: String, seconds: Double)] {
+        var baseOptions: [(label: String, seconds: Double)] = [(label: "None (Open)", seconds: 0.0)]
+        switch trainingGoal {
+        case "5K Race":
+            baseOptions.append(contentsOf: [
+                (label: "18:00 (Sub-18)", seconds: 1080.0),
+                (label: "20:00 (Sub-20)", seconds: 1200.0),
+                (label: "22:30", seconds: 1350.0),
+                (label: "25:00 (Sub-25)", seconds: 1500.0),
+                (label: "27:30", seconds: 1650.0),
+                (label: "30:00 (Sub-30)", seconds: 1800.0),
+                (label: "35:00", seconds: 2100.0)
+            ])
+        case "10K Race":
+            baseOptions.append(contentsOf: [
+                (label: "40:00 (Sub-40)", seconds: 2400.0),
+                (label: "45:00 (Sub-45)", seconds: 2700.0),
+                (label: "50:00 (Sub-50)", seconds: 3000.0),
+                (label: "55:00", seconds: 3300.0),
+                (label: "1:00:00 (Sub-60)", seconds: 3600.0),
+                (label: "1:10:00", seconds: 4200.0)
+            ])
+        case "Half Marathon":
+            baseOptions.append(contentsOf: [
+                (label: "1:30:00 (Sub-1:30)", seconds: 5400.0),
+                (label: "1:40:00", seconds: 6000.0),
+                (label: "1:45:00 (Sub-1:45)", seconds: 6300.0),
+                (label: "1:50:00", seconds: 6600.0),
+                (label: "2:00:00 (Sub-2:00)", seconds: 7200.0),
+                (label: "2:15:00", seconds: 8100.0),
+                (label: "2:30:00", seconds: 9000.0)
+            ])
+        case "Marathon":
+            baseOptions.append(contentsOf: [
+                (label: "3:15:00 (Sub-3:15)", seconds: 11700.0),
+                (label: "3:30:00 (Sub-3:30)", seconds: 12600.0),
+                (label: "3:45:00", seconds: 13500.0),
+                (label: "4:00:00 (Sub-4:00)", seconds: 14400.0),
+                (label: "4:30:00", seconds: 16200.0),
+                (label: "5:00:00", seconds: 18000.0)
+            ])
+        default:
+            baseOptions.append(contentsOf: [
+                (label: "20:00 (5K)", seconds: 1200.0),
+                (label: "25:00 (5K)", seconds: 1500.0),
+                (label: "45:00 (10K)", seconds: 2700.0),
+                (label: "50:00 (10K)", seconds: 3000.0),
+                (label: "1:45:00 (Half)", seconds: 6300.0),
+                (label: "4:00:00 (Full)", seconds: 14400.0)
+            ])
+        }
+        if targetFinishTimeSeconds > 0 && !baseOptions.contains(where: { $0.seconds == targetFinishTimeSeconds }) {
+            baseOptions.append((label: formattedFinishTime(targetFinishTimeSeconds), seconds: targetFinishTimeSeconds))
+        }
+        return baseOptions.sorted(by: { $0.seconds < $1.seconds })
+    }
+
+    private func formattedFinishTime(_ totalSeconds: Double) -> String {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = totalSeconds >= 3600 ? [.hour, .minute, .second] : [.minute, .second]
+        formatter.zeroFormattingBehavior = .pad
+        return formatter.string(from: totalSeconds) ?? "\(Int(totalSeconds))s"
     }
 }

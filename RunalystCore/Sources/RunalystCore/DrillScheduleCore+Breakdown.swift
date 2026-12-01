@@ -13,7 +13,9 @@ extension DrillScheduleCore {
         iterations: Int,
         workSeconds: Double,
         recoverySeconds: Double,
-        isWalkRecovery: Bool
+        isWalkRecovery: Bool,
+        rampLeadInSeconds: Int = 0,
+        isIndoor: Bool = false
     ) -> [DrillPhaseSpec] {
         let normalized = normalizeDrillIdentifier(drillIdentifier)
         var phases: [DrillPhaseSpec] = []
@@ -31,8 +33,23 @@ extension DrillScheduleCore {
 
         if recoverySeconds > 0 {
             let workName = normalized == "strides" ? "Sprint" : "Work"
-            let recName = isWalkRecovery ? "Walk" : "Jog"
+            let recName: String
+            if isIndoor && !isWalkRecovery {
+                recName = "Easy Jog Recovery"
+            } else {
+                recName = isWalkRecovery ? "Walk" : "Jog"
+            }
             for idx in 0..<iterations {
+                if rampLeadInSeconds > 0 {
+                    phases.append(
+                        DrillPhaseSpec(
+                            id: "ramp_\(idx)",
+                            name: "Ramp Up",
+                            durationSeconds: rampLeadInSeconds,
+                            kind: .rampUp
+                        )
+                    )
+                }
                 phases.append(
                     DrillPhaseSpec(
                         id: "work-\(idx)",
@@ -86,6 +103,9 @@ extension DrillScheduleCore {
     // swiftlint:enable function_parameter_count
 
     private static func formatPhaseMinutes(_ seconds: Int) -> String {
+        if seconds < 60 {
+            return "\(seconds)s"
+        }
         let mins = seconds / 60
         let rem = seconds % 60
         if rem == 0 {
@@ -119,10 +139,11 @@ extension DrillScheduleCore {
         }
     }
 
-    /// Punchy recovery representation suitable for compact 2x2 metric cells (e.g. "60s Walk", "60s Jog", "Continuous").
+    /// Punchy recovery representation suitable for compact 2x2 metric cells (e.g. "60s Walk", "50s Easy Jog", "Continuous").
     public var shortRecoverySummary: String {
         if recoverySeconds > 0 {
-            return "\(Self.formatWorkRecoveryInterval(Int(recoverySeconds))) \(isWalkRecovery ? "Walk" : "Jog")"
+            let label = isWalkRecovery ? "Walk" : (isIndoor ? "Easy Jog" : "Jog")
+            return "\(Self.formatWorkRecoveryInterval(Int(recoverySeconds))) \(label)"
         } else {
             return "Continuous"
         }
@@ -135,6 +156,7 @@ extension DrillScheduleCore {
         let cooldown = phases.first(where: { $0.kind == .cooldown })?.durationSeconds ?? 0
         let workReps = phases.filter { $0.kind == .work }
         let repCount = workReps.count
+        let repRampDuration = phases.first(where: { $0.kind == .rampUp })?.durationSeconds ?? 0
         let repWorkDuration = workReps.first?.durationSeconds ?? 0
         let repRecDuration = phases.first(where: {
             if case .recovery = $0.kind { return true } else { return false }
@@ -146,7 +168,11 @@ extension DrillScheduleCore {
             let workStr = Self.formatWorkRecoveryInterval(repWorkDuration)
             if repRecDuration > 0 {
                 let recStr = Self.formatWorkRecoveryInterval(repRecDuration)
-                parts.append("\(repCount)x (\(workStr) / \(recStr))")
+                if repRampDuration > 0 {
+                    parts.append("\(repCount)x (\(repRampDuration)s ramp + \(workStr) / \(recStr))")
+                } else {
+                    parts.append("\(repCount)x (\(workStr) / \(recStr))")
+                }
             } else {
                 parts.append("\(repCount)x \(workStr)")
             }
@@ -161,6 +187,7 @@ extension DrillScheduleCore {
     public static func adjectiveDuration(_ seconds: Int) -> String {
         if seconds >= 60 && seconds % 60 == 0 { return "\(seconds / 60)-minute" }
         if seconds > 60 && seconds % 30 == 0 { return "\(String(format: "%.1f", Double(seconds) / 60.0))-minute" }
+        if seconds > 60 { return "\(seconds / 60)m \(seconds % 60)s" }
         return "\(seconds)-second"
     }
 
@@ -174,7 +201,7 @@ extension DrillScheduleCore {
     public func generateStructureBreakdownProse() -> String {
         let normalized = Self.normalizeDrillIdentifier(drillIdentifier)
 
-        if readinessState.lowercased() != "productive" {
+        if readinessState.lowercased() != "productive" || (isIndoor && rampLeadInSeconds > 0) {
             var sentences: [String] = []
             if let warmup = phases.first(where: { $0.kind == .warmup }) {
                 sentences.append("You’ll start with a \(Self.adjectiveDuration(warmup.durationSeconds)) easy warm-up jog.")
@@ -190,7 +217,11 @@ extension DrillScheduleCore {
                     default: return "intervals"
                     }
                 }()
-                var sentence = "This is followed by \(work.count) sets of \(Self.adjectiveDuration(firstWork.durationSeconds)) \(label)"
+                let rampPhrase: String = {
+                    guard rampLeadInSeconds > 0 else { return "" }
+                    return isIndoor ? " (+\(rampLeadInSeconds)s belt ramp)" : " (+\(rampLeadInSeconds)s ramp)"
+                }()
+                var sentence = "This is followed by \(work.count) sets of \(Self.adjectiveDuration(firstWork.durationSeconds)) \(label)\(rampPhrase)"
                 if let rec = recovery, case .recovery(let isWalk) = rec.kind {
                     sentence += ", each paired with \(Self.nounDuration(rec.durationSeconds)) of \(isWalk ? "walk" : "easy jog") recovery"
                 }

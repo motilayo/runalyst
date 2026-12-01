@@ -68,10 +68,13 @@ public enum TreadmillKinematicsCore {
             }
 
             let original = buckets[i]
+            let syncedDistance: Double = (medianWindowPace > 0.0 && original.durationSeconds > 0.0)
+                ? (original.durationSeconds * 1000.0) / medianWindowPace
+                : original.distanceMeters
             smoothedBuckets.append(TelemetryBucket(
                 timestamp: original.timestamp,
                 durationSeconds: original.durationSeconds,
-                distanceMeters: original.distanceMeters,
+                distanceMeters: syncedDistance,
                 paceSecondsPerKm: medianWindowPace,
                 cadenceSPM: original.cadenceSPM,
                 heartRateBPM: original.heartRateBPM,

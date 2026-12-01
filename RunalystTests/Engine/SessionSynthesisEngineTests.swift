@@ -1129,14 +1129,6 @@ final class SessionSynthesisEngineTests: XCTestCase {
         let totalSeconds = phases.reduce(0.0) { $0 + Double($1.durationSeconds) }
         XCTAssertEqual(totalSeconds, 35.0 * 60.0, "35-minute tempo surges must sum to exactly 2100 seconds")
 
-        // WorkoutPlan compilation
-        #if canImport(WorkoutKit)
-        if #available(iOS 17.0, *) {
-            let plan = drill.buildWorkoutPlan()
-            XCTAssertNotNil(plan)
-        }
-        #endif
-
         // Readout compilation
         let readout = DrillReadout.readout(
             for: .tempoSurges,
@@ -1711,5 +1703,971 @@ final class SessionSynthesisEngineTests: XCTestCase {
         }
 
         XCTAssertEqual(session.hrCap, "HR: < 163 BPM")
+    }
+
+    // MARK: - OpenSpec Task 3.2: Adaptive Goal Session Synthesis Regression Suite
+
+    @MainActor
+    func testPreRunState_StaleTenDayOldCardiacDrift_DoesNotForceZone1Recovery() {
+        let calendar = Calendar.current
+        let now = Date()
+        guard let tenDaysAgo = calendar.date(byAdding: .day, value: -10, to: now) else {
+            XCTFail("Failed to construct date")
+            return
+        }
+
+        // Run from 10 days ago with cardiac drift tags
+        let staleDriftRun = makeRun(
+            date: tenDaysAgo,
+            duration: 3600.0,
+            distanceMeters: 9000.0,
+            workingAvgCadence: 156.0,
+            workingAvgHeartRate: 165.0,
+            detectedTypeRaw: "Fartlek",
+            framboiseTags: ["cardiacDrift", "fatigueDrift"]
+        )
+
+        // Steady baseline run 3 days ago without drift
+        guard let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: now) else {
+            XCTFail("Failed to construct date")
+            return
+        }
+        let recentCleanRun = makeRun(
+            date: threeDaysAgo,
+            duration: 2400.0,
+            distanceMeters: 6000.0,
+            workingAvgCadence: 162.0,
+            workingAvgHeartRate: 140.0,
+            detectedTypeRaw: "Steady Effort"
+        )
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [recentCleanRun, staleDriftRun],
+            activeGoal: "5K",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        switch state {
+        case .preRun(let session):
+            // 48h bounded drift lookback: stale 10-day-old drift must NOT force Zone 1 Recovery Flush today
+            XCTAssertFalse(
+                session.sessionTitle.contains("Recovery Flush"),
+                "Stale 10-day drift must not trigger Zone 1 flush: \(session.sessionTitle)"
+            )
+            XCTAssertFalse(session.isTrimmed, "Primer drill must not be trimmed for stale drift")
+            XCTAssertFalse(
+                session.groundedRationale.localizedCaseInsensitiveContains("cardiac drift"),
+                "Rationale must not cite 10-day-old cardiac drift: \(session.groundedRationale)"
+            )
+        case .completedToday:
+            XCTFail("Expected .preRun state")
+        }
+    }
+
+    func testTemplateSessionForWeekday_NonBaseGoals_PopulatesNonNilPaceBand() {
+        let nonBaseGoals = ["5K", "10K", "Half Marathon", "Marathon"]
+        let profile = RunnerProfile(
+            experienceLevel: "Intermediate",
+            trainingGoal: "5K",
+            userHeightCm: 175.0,
+            current30DayDistanceKm: 80.0,
+            weeklyAverageKm: 20.0,
+            runsPerWeek: 4.0,
+            fastestPaceSec: 300.0
+        )
+
+        for goal in nonBaseGoals {
+            // Weekday 3 (Tuesday) is typically a running day across quality goals
+            let tuesdaySession = SessionSynthesisEngine.templateSessionForWeekday(
+                weekday: 3,
+                activeGoal: goal,
+                profile: profile,
+                useMetric: true
+            )
+
+            if tuesdaySession.kind == .run {
+                XCTAssertNotNil(
+                    tuesdaySession.paceBand,
+                    "Non-Base goal '\(goal)' running day must populate non-nil paceBand"
+                )
+                XCTAssertFalse(
+                    tuesdaySession.paceBand?.isEmpty ?? true,
+                    "paceBand for goal '\(goal)' should not be empty"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testRemainingDurationMinutes_WhenPrimerCompletedToday_DropsPrimerDurationFromPlannedSpec() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: Date()) ?? Date()
+        let primerDate = now.addingTimeInterval(-1800)
+
+        let primerRun = makeRun(
+            date: primerDate,
+            duration: 600.0,
+            distanceMeters: 1400.0,
+            workingAvgCadence: 156.0,
+            workingAvgHeartRate: 136.0,
+            detectedTypeRaw: "Intervals",
+            framboiseTags: ["prescribedDrill", "cadence_pyramids", "drill:Cadence Pyramids"],
+            isIndoor: true
+        )
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [primerRun],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        guard case .preRun(let session) = state else {
+            XCTFail("Expected .preRun state with completed primer attached")
+            return
+        }
+
+        XCTAssertNotNil(session.completedPrimerRun)
+        XCTAssertEqual(session.primerDurationMinutes, 10)
+        XCTAssertEqual(session.mainRunDurationMinutes, 40)
+        XCTAssertEqual(session.totalDurationMinutes, 50)
+        // Invariant: remainingDurationMinutes drops primer once completed
+        XCTAssertEqual(session.remainingDurationMinutes, 40)
+
+        // 1. Spec conversion reflects remainingDurationMinutes
+        let spec = session.toPlannedSessionSpec()
+        XCTAssertEqual(spec.minutesLow, 40)
+        XCTAssertEqual(spec.minutesHigh, 40)
+
+        // 2. Pure plannedSession(on:) lookup also returns remainingDurationMinutes
+        let plannedToday = SessionSynthesisEngine.plannedSession(
+            on: now,
+            state: state,
+            runRecords: [primerRun],
+            activeGoal: "Base Building",
+            useMetric: true,
+            now: now,
+            calendar: calendar
+        )
+        XCTAssertEqual(plannedToday.minutesLow, 40)
+        XCTAssertEqual(plannedToday.minutesHigh, 40)
+    }
+
+    @MainActor
+    func testSynthesizeTomorrowPrescription_MultiSessionCumulativeFatigue_TransfersToTomorrow() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 17, minute: 0, second: 0, of: Date()) ?? Date()
+
+        // Runner logs 2 easy runs today totaling 65 minutes (> 3000s cumulative load threshold)
+        let morningRun = makeRun(
+            date: calendar.date(bySettingHour: 8, minute: 0, second: 0, of: now) ?? now.addingTimeInterval(-9 * 3600),
+            duration: 1800.0,
+            distanceMeters: 4500.0,
+            workingAvgCadence: 156.0,
+            workingAvgHeartRate: 142.0,
+            detectedTypeRaw: "Easy Run"
+        )
+        let afternoonRun = makeRun(
+            date: calendar.date(bySettingHour: 15, minute: 30, second: 0, of: now) ?? now.addingTimeInterval(-1.5 * 3600),
+            duration: 2100.0,
+            distanceMeters: 5200.0,
+            workingAvgCadence: 155.0,
+            workingAvgHeartRate: 144.0,
+            detectedTypeRaw: "Easy Run"
+        )
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [morningRun, afternoonRun],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        switch state {
+        case .preRun:
+            XCTFail("Expected .completedToday state when two runs logged today satisfy workout day")
+        case .completedToday(let completedRun, let tomorrowSession):
+            XCTAssertEqual(completedRun.allCompletedRunsToday.count, 2)
+            // Cumulative load > 3000s triggers wasHardSession for tomorrow
+            XCTAssertTrue(
+                tomorrowSession.sessionTitle.contains("Recovery Flush"),
+                "Tomorrow should downgrade to Recovery Flush following two runs totaling 65 min: \(tomorrowSession.sessionTitle)"
+            )
+            XCTAssertTrue(tomorrowSession.isTrimmed)
+            XCTAssertTrue(
+                tomorrowSession.readinessTriggerLead?.contains("2 sessions generated substantial cumulative training load") ?? false,
+                "readinessTriggerLead should cite 2 sessions cumulative load: \(String(describing: tomorrowSession.readinessTriggerLead))"
+            )
+        }
+    }
+
+    @MainActor
+    func testCalibratedCeilings_RetainsValidProfileWhenMaxHRBelow170() {
+        defer {
+            UserDefaults.standard.removeObject(forKey: "runnerAge")
+            UserDefaults.standard.removeObject(forKey: "cachedRestingHRSamples")
+        }
+        UserDefaults.standard.set(55, forKey: "runnerAge")
+        UserDefaults.standard.set([56.0, 58.0, 54.0], forKey: "cachedRestingHRSamples")
+
+        let now = Date()
+        let yesterday = now.addingTimeInterval(-86400)
+
+        // Two adjacent 30-second slices sustaining 166 BPM (peak heart rate < 170.0)
+        let slice1 = BucketData(
+            startTime: yesterday,
+            distanceMeters: 110.0,
+            durationSeconds: 30.0,
+            meanPaceSecPerKm: 272.0,
+            meanCadence: 168.0,
+            meanHR: 166.0
+        )
+        let slice2 = BucketData(
+            startTime: yesterday.addingTimeInterval(30),
+            distanceMeters: 110.0,
+            durationSeconds: 30.0,
+            meanPaceSecPerKm: 272.0,
+            meanCadence: 168.0,
+            meanHR: 166.0
+        )
+
+        let historicalRun = RunRecord(
+            id: UUID(),
+            hkWorkoutID: UUID(),
+            date: yesterday,
+            totalDistanceMeters: 5000.0,
+            duration: 1800.0,
+            rawAvgPace: 360.0,
+            rawAvgHeartRate: 145.0,
+            rawAvgCadence: 164.0,
+            workingAvgPace: 360.0,
+            workingAvgCadence: 164.0,
+            workingAvgHeartRate: 145.0,
+            paceCV: 0.05,
+            paceSlope: 0.0,
+            percentZone4: 0.1,
+            detectedTypeRaw: "Steady Effort",
+            buckets: [slice1, slice2]
+        )
+
+        let ceilings = SessionSynthesisEngine.calibratedCeilings(from: [historicalRun], now: now)
+        XCTAssertNotNil(ceilings, "calibratedCeilings must retain valid calibrated profile even when maxHR < 170 BPM")
+        if let ceilings {
+            XCTAssertLessThan(ceilings.zone2BaseBPM, 170)
+            XCTAssertGreaterThan(ceilings.zone1RecoveryBPM, 100)
+        }
+    }
+
+    @MainActor
+    func testSubjectiveDistress_ExplicitFlagAndRecentCorrection_ForcesRecoveryPrescription() throws {
+        let now = Date()
+        let twoDaysAgo = now.addingTimeInterval(-172800)
+        let steadyRun = makeRun(
+            date: twoDaysAgo,
+            duration: 2400.0,
+            distanceMeters: 6000.0,
+            workingAvgCadence: 162.0,
+            workingAvgHeartRate: 142.0,
+            detectedTypeRaw: "Steady Effort"
+        )
+
+        // 1. Explicit subjectiveDistress parameter: true forces Recovery Flush
+        let explicitDistressState = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [steadyRun],
+            activeGoal: "5K",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            subjectiveDistress: true,
+            now: now
+        )
+
+        switch explicitDistressState {
+        case .preRun(let session):
+            XCTAssertTrue(session.sessionTitle.contains("Recovery Flush"))
+            XCTAssertTrue(session.isTrimmed)
+            XCTAssertTrue(
+                session.groundedRationale.localizedCaseInsensitiveContains("distress")
+                    || session.groundedRationale.localizedCaseInsensitiveContains("safety"),
+                "Rationale should cite distress or safety: \(session.groundedRationale)"
+            )
+            XCTAssertTrue(session.readinessStateText.contains("Subjective Distress Override"))
+        case .completedToday:
+            XCTFail("Expected .preRun state")
+        }
+
+        // 2. RunRecord tag contains "distress" or "pain" within 48h
+        let yesterday = now.addingTimeInterval(-86400)
+        let distressRun = makeRun(
+            date: yesterday,
+            duration: 1800.0,
+            distanceMeters: 4000.0,
+            detectedTypeRaw: "Easy Run",
+            framboiseTags: ["subjectiveDistress", "pain"]
+        )
+
+        let tagDistressState = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [distressRun],
+            activeGoal: "5K",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            subjectiveDistress: false,
+            now: now
+        )
+
+        switch tagDistressState {
+        case .preRun(let session):
+            XCTAssertTrue(session.sessionTitle.contains("Recovery Flush"))
+            XCTAssertTrue(session.isTrimmed)
+        case .completedToday:
+            XCTFail("Expected .preRun state")
+        }
+
+        // 3. WatchReadinessHint blocks quality on subjective distress
+        let hint = SessionSynthesisEngine.buildWatchReadinessHint(
+            runRecords: [steadyRun],
+            subjectiveDistress: true,
+            now: now
+        )
+        XCTAssertFalse(hint.isClearedForQuality, "Quality must be blocked when subjective distress is active")
+    }
+
+    @MainActor
+    func testPreferredWorkoutIsIndoor_PropagatesToPreRunDrillAndState() {
+        defer {
+            UserDefaults.standard.removeObject(forKey: "preferredWorkoutIsIndoor")
+        }
+        UserDefaults.standard.set(true, forKey: "preferredWorkoutIsIndoor")
+
+        let now = Date()
+        let twoDaysAgo = now.addingTimeInterval(-172800)
+        let run = makeRun(date: twoDaysAgo)
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [run],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        guard case .preRun(let session) = state else {
+            XCTFail("Expected .preRun state")
+            return
+        }
+
+        let drill = PreRunDrill(
+            id: session.primerDrillId,
+            previousCadence: session.cadenceFloor,
+            targetCadence: session.primerTargetCadence,
+            readinessState: session.readinessState,
+            isIndoor: UserDefaults.standard.bool(forKey: "preferredWorkoutIsIndoor")
+        )
+        XCTAssertTrue(drill.isIndoor, "PreRunDrill must reflect preferredWorkoutIsIndoor = true")
+    }
+
+    func testResolveDynamicMaxHeartRate_WithCustomCeilings_FormatsAllIntensityZones() {
+        let rest = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .rest,
+            zone1Ceiling: 130,
+            zone2Ceiling: 145,
+            zone4TempoCeiling: 160,
+            zone5IntervalCeiling: 172
+        )
+        XCTAssertEqual(rest, "Rest")
+
+        let z1 = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .zone1Flush,
+            zone1Ceiling: 132,
+            zone2Ceiling: 145,
+            zone4TempoCeiling: 160,
+            zone5IntervalCeiling: 172
+        )
+        XCTAssertEqual(z1, "< 132 BPM")
+
+        let z2 = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .zone2Base,
+            zone1Ceiling: 130,
+            zone2Ceiling: 146,
+            zone4TempoCeiling: 160,
+            zone5IntervalCeiling: 172
+        )
+        XCTAssertEqual(z2, "< 146 BPM")
+
+        let z3 = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .zone3Steady,
+            zone1Ceiling: 130,
+            zone2Ceiling: 146,
+            zone4TempoCeiling: 160,
+            zone5IntervalCeiling: 172
+        )
+        XCTAssertEqual(z3, "< 146 BPM")
+
+        let z4 = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .zone4Tempo,
+            zone1Ceiling: 130,
+            zone2Ceiling: 145,
+            zone4TempoCeiling: 162,
+            zone5IntervalCeiling: 172
+        )
+        XCTAssertEqual(z4, "< 162 BPM")
+
+        let z5 = SessionHorizonCore.resolveDynamicMaxHeartRate(
+            zone: .zone5Interval,
+            zone1Ceiling: 130,
+            zone2Ceiling: 145,
+            zone4TempoCeiling: 160,
+            zone5IntervalCeiling: 175
+        )
+        XCTAssertEqual(z5, "< 175 BPM")
+    }
+
+    @MainActor
+    func testDailyTrainingStateStore_InvalidatesOnGoalTimelineAndScheduleEdits() {
+        let defaults = UserDefaults.standard
+        let origRaceDate = defaults.object(forKey: "targetRaceDateTimestamp")
+        let origFinishTime = defaults.object(forKey: "targetFinishTimeSeconds")
+        let origDaysPerWeek = defaults.object(forKey: "targetDaysPerWeek")
+        let origLongRunDay = defaults.object(forKey: "preferredLongRunWeekday")
+        defer {
+            func restore(_ value: Any?, key: String) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+            restore(origRaceDate, key: "targetRaceDateTimestamp")
+            restore(origFinishTime, key: "targetFinishTimeSeconds")
+            restore(origDaysPerWeek, key: "targetDaysPerWeek")
+            restore(origLongRunDay, key: "preferredLongRunWeekday")
+            DailyTrainingStateStore.shared.invalidate()
+        }
+
+        defaults.set(0.0, forKey: "targetRaceDateTimestamp")
+        defaults.set(0.0, forKey: "targetFinishTimeSeconds")
+        defaults.set(6, forKey: "targetDaysPerWeek")
+        defaults.set(1, forKey: "preferredLongRunWeekday")
+
+        let calendar = Calendar.current
+        var mondayComponents = DateComponents()
+        mondayComponents.year = 2026
+        mondayComponents.month = 10
+        mondayComponents.day = 26
+        mondayComponents.hour = 10
+        let now = calendar.date(from: mondayComponents) ?? Date()
+        let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: now) ?? now.addingTimeInterval(-172800)
+        let runs = [makeRun(date: twoDaysAgo, duration: 3600.0, distanceMeters: 10000.0)]
+
+        DailyTrainingStateStore.shared.invalidate()
+        let sixDayState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        let sixDayRestCount = sixDayState.upcomingMicrocycle.filter(\.isRestDay).count
+
+        // 1. Edit targetDaysPerWeek without calling invalidate() — CacheKey must miss immediately
+        defaults.set(3, forKey: "targetDaysPerWeek")
+        let threeDayState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        let threeDayRestCount = threeDayState.upcomingMicrocycle.filter(\.isRestDay).count
+        XCTAssertGreaterThan(threeDayRestCount, sixDayRestCount, "Changing targetDaysPerWeek must invalidate cache immediately")
+
+        // 2. Edit preferredLongRunWeekday without calling invalidate()
+        let targetLongDate = calendar.date(byAdding: .day, value: 3, to: now) ?? now
+        let targetWeekday = calendar.component(.weekday, from: targetLongDate)
+        defaults.set(6, forKey: "targetDaysPerWeek")
+        defaults.set(targetWeekday, forKey: "preferredLongRunWeekday")
+        let customLongState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        let matchedDay = customLongState.upcomingMicrocycle.first {
+            guard let date = $0.date else { return false }
+            return calendar.isDate(date, inSameDayAs: targetLongDate)
+        }
+        XCTAssertTrue(
+            matchedDay?.sessionTitle.localizedCaseInsensitiveContains("Long") ?? false,
+            "Changing preferredLongRunWeekday must invalidate cache and reschedule Long Run: \(matchedDay?.sessionTitle ?? "nil")"
+        )
+
+        // 3. Edit targetRaceDateTimestamp (10 days -> .taper) without calling invalidate()
+        let taperRaceDate = calendar.date(byAdding: .day, value: 10, to: now) ?? now
+        defaults.set(taperRaceDate.timeIntervalSince1970, forKey: "targetRaceDateTimestamp")
+        let taperState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        XCTAssertNotEqual(
+            taperState.upcomingMicrocycle.map(\.plannedSession),
+            customLongState.upcomingMicrocycle.map(\.plannedSession),
+            "Changing targetRaceDateTimestamp must invalidate cache immediately"
+        )
+
+        // 4. Edit targetFinishTimeSeconds without calling invalidate() -> changes Thursday Tempo pace band
+        defaults.set(1, forKey: "preferredLongRunWeekday")
+        defaults.set(0.0, forKey: "targetRaceDateTimestamp")
+        let openTimeState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        defaults.set(2700.0, forKey: "targetFinishTimeSeconds")
+        let targetTimeState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        XCTAssertNotEqual(
+            targetTimeState.upcomingMicrocycle.map(\.plannedSession),
+            openTimeState.upcomingMicrocycle.map(\.plannedSession),
+            "Changing targetFinishTimeSeconds must invalidate cache immediately"
+        )
+    }
+
+    @MainActor
+    func testEvaluateDailyState_AttachesSessionPlanAcrossPrimerCompletedAndCompletedTodayStates() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: Date()) ?? Date()
+        let twoDaysAgo = now.addingTimeInterval(-172800)
+        let baseRun = makeRun(date: twoDaysAgo, duration: 2400.0, distanceMeters: 6000.0)
+
+        // 1. Primer completed today -> SessionPlan contains only mainRun segment
+        let primerToday = makeRun(
+            date: now.addingTimeInterval(-1800),
+            duration: 600.0,
+            distanceMeters: 1400.0,
+            workingAvgCadence: 162.0,
+            workingAvgHeartRate: 138.0,
+            detectedTypeRaw: "Intervals",
+            framboiseTags: ["prescribedDrill", "strides", "drill:Strides"]
+        )
+        let afterPrimerState = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [baseRun, primerToday],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        guard case .preRun(let afterPrimerSession) = afterPrimerState else {
+            XCTFail("Expected .preRun after primer only")
+            return
+        }
+        XCTAssertNotNil(afterPrimerSession.completedPrimerRun)
+        let afterPrimerPlan = WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan
+        XCTAssertEqual(afterPrimerPlan?.segments.count, 1)
+        XCTAssertEqual(afterPrimerPlan?.segments.first?.role, .mainRun)
+        XCTAssertEqual(afterPrimerPlan?.segments.first?.durationSeconds, afterPrimerSession.mainRunDurationMinutes * 60)
+
+        // 2. Main run completed today -> .completedToday clears today's SessionPlan
+        let mainRunToday = makeRun(
+            date: now.addingTimeInterval(-300),
+            duration: 2400.0,
+            distanceMeters: 6500.0,
+            detectedTypeRaw: "Easy Run"
+        )
+        let completedState = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [baseRun, primerToday, mainRunToday],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        guard case .completedToday = completedState else {
+            XCTFail("Expected .completedToday after main run completion")
+            return
+        }
+        XCTAssertNil(
+            WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan,
+            "Completed today state must not attach tomorrow's session as today's SessionPlan"
+        )
+    }
+
+    @MainActor
+    func testRepublishTodaySessionPlan_InvalidatesStoreReflectsScheduleChangesAndAttachesPlan() {
+        let defaults = UserDefaults.standard
+        let origDaysPerWeek = defaults.object(forKey: "targetDaysPerWeek")
+        let origGoal = defaults.object(forKey: "trainingGoal")
+        let origUseMetric = defaults.object(forKey: "useMetricSystem")
+        defer {
+            if let origDaysPerWeek { defaults.set(origDaysPerWeek, forKey: "targetDaysPerWeek") } else { defaults.removeObject(forKey: "targetDaysPerWeek") }
+            if let origGoal { defaults.set(origGoal, forKey: "trainingGoal") } else { defaults.removeObject(forKey: "trainingGoal") }
+            if let origUseMetric { defaults.set(origUseMetric, forKey: "useMetricSystem") } else { defaults.removeObject(forKey: "useMetricSystem") }
+            DailyTrainingStateStore.shared.invalidate()
+        }
+
+        defaults.set("10K Race", forKey: "trainingGoal")
+        defaults.set(true, forKey: "useMetricSystem")
+        defaults.set(6, forKey: "targetDaysPerWeek")
+
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
+        let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: now) ?? now.addingTimeInterval(-172800)
+        let runs = [makeRun(date: twoDaysAgo, duration: 2400.0, distanceMeters: 7000.0)]
+
+        DailyTrainingStateStore.shared.invalidate()
+        let initialState = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+        let initialRestCount = initialState.upcomingMicrocycle.filter(\.isRestDay).count
+
+        // Overwrite published Watch context with a standalone drill intent
+        WatchCalibrationBridge.shared.publishDrillIntent(
+            dto: DrillPrescriptionDTO(
+                title: "Strides",
+                preRunDrillId: "strides",
+                purpose: "Form",
+                targetCadence: "172 SPM",
+                previousCadence: 162,
+                durationMinutes: 15
+            ),
+            now: now
+        )
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan?.segments.count, 1)
+
+        // Edit schedule preference & republish immediately
+        defaults.set(3, forKey: "targetDaysPerWeek")
+        let republishedState = SessionSynthesisEngine.republishTodaySessionPlan(
+            runRecords: runs,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: true,
+            now: now
+        )
+
+        let updatedRestCount = republishedState.upcomingMicrocycle.filter(\.isRestDay).count
+        XCTAssertGreaterThan(updatedRestCount, initialRestCount)
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.isIndoorPreferred, true)
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan?.segments.count, 2)
+    }
+
+    @MainActor
+    func testMakeSessionPlan_SubjectiveDistressWithFallbackProfileEnforcesZone1Ceiling() {
+        let fallbackProfile = AthleteCalibrationCore.fallbackProfile(age: 30)
+        let expectedZone1Ceiling = SessionPlanCore.ceilingBPM(for: .zone1Flush, profile: fallbackProfile)
+
+        let qualitySession = PrescribedDailySession(
+            targetGoal: "10K Race",
+            sessionTitle: "10K Threshold Surges",
+            durationBand: "45 Min",
+            paceBand: "4:30–4:45/km",
+            hrCap: "HR: < 165 BPM",
+            cadenceFloor: 160,
+            groundedRationale: "Threshold surges",
+            readinessStateText: "Productive",
+            primerDrillId: .tempoSurges,
+            primerDrillTitle: "Tempo Surges",
+            primerTargetCadence: "168-172 SPM",
+            primerWorkDescription: "4 x 30s",
+            primerPhasesDuration: "10 min",
+            isTrimmed: false,
+            microcycle: [],
+            mainSessionTemplateId: .tempoSurges,
+            mainRunDurationMinutes: 35,
+            primerDurationMinutes: 10,
+            intent: .train,
+            dayLabel: "Today",
+            isToday: true
+        )
+
+        let plan = SessionSynthesisEngine.makeSessionPlan(
+            for: qualitySession,
+            profile: fallbackProfile,
+            subjectiveDistress: true
+        )
+        XCTAssertEqual(plan?.segments.count, 1)
+        XCTAssertEqual(plan?.segments.first?.role, .mainRun)
+        XCTAssertEqual(plan?.segments.first?.hrCeilingBPM, expectedZone1Ceiling)
+        XCTAssertEqual(plan?.segments.first?.zoneLabel, "Z1 <= \(expectedZone1Ceiling)")
+    }
+
+    @MainActor
+    func testCombinedWorkout27MinWithPrimerSegmentOffset_TransitionsToCompletedTodayAndSurfacesSlicedPrimer() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 11, minute: 0, second: 0, of: Date()) ?? Date()
+        let start = calendar.date(bySettingHour: 8, minute: 30, second: 0, of: now) ?? now.addingTimeInterval(-9000)
+
+        let prior1 = makeRun(date: now.addingTimeInterval(-86400 * 3), duration: 2400, distanceMeters: 6500, workingAvgCadence: 156.0, workingAvgHeartRate: 142.0)
+        let prior2 = makeRun(date: now.addingTimeInterval(-86400 * 5), duration: 2400, distanceMeters: 6400, workingAvgCadence: 156.0, workingAvgHeartRate: 141.0)
+
+        // Build 15s buckets for a 27-min (1620s) combined run:
+        // [0, 420): Cadence Pyramids (90s warmup @ 150, 2x(30s @ 166, 45s @ 138), 180s cooldown @ 150)
+        // [420, 1620): Zone 2 Easy Run @ 150 SPM (must NOT dilute the primer's interval scorecard)
+        var buckets: [BucketData] = []
+        var cursor = start
+        func appendBuckets(seconds: Int, cadence: Double, hr: Double, metersPer15s: Double, pace: Double) {
+            let count = seconds / 15
+            for _ in 0..<count {
+                buckets.append(
+                    BucketData(
+                        startTime: cursor,
+                        distanceMeters: metersPer15s,
+                        durationSeconds: 15.0,
+                        meanPaceSecPerKm: pace,
+                        meanCadence: cadence,
+                        meanHR: hr
+                    )
+                )
+                cursor = cursor.addingTimeInterval(15.0)
+            }
+        }
+
+        // Primer: 420s -> 1080m
+        appendBuckets(seconds: 90, cadence: 142.0, hr: 130.0, metersPer15s: 35.0, pace: 428.0)
+        appendBuckets(seconds: 30, cadence: 165.0, hr: 146.0, metersPer15s: 45.0, pace: 333.0)
+        appendBuckets(seconds: 45, cadence: 132.0, hr: 128.0, metersPer15s: 30.0, pace: 500.0)
+        appendBuckets(seconds: 30, cadence: 166.0, hr: 148.0, metersPer15s: 45.0, pace: 333.0)
+        appendBuckets(seconds: 45, cadence: 132.0, hr: 128.0, metersPer15s: 30.0, pace: 500.0)
+        appendBuckets(seconds: 180, cadence: 142.0, hr: 134.0, metersPer15s: 42.5, pace: 353.0)
+        // 6*35 + 2*45 + 3*30 + 2*45 + 3*30 + 12*42.5 = 210 + 90 + 90 + 90 + 90 + 510 = 1080m
+
+        // Main run: 1200s (80 buckets) @ 41.25m/15s = 3300m
+        appendBuckets(seconds: 1200, cadence: 150.0, hr: 138.0, metersPer15s: 41.25, pace: 363.6)
+
+        let combinedRun = RunRecord(
+            hkWorkoutID: UUID(),
+            date: start,
+            totalDistanceMeters: 4380.0,
+            duration: 1620.0,
+            rawAvgPace: 370.0,
+            rawAvgHeartRate: 138.0,
+            rawAvgCadence: 151.0,
+            workingAvgPace: 370.0,
+            workingAvgCadence: 151.0,
+            workingAvgHeartRate: 138.0,
+            isIndoor: false,
+            paceCV: 0.05,
+            paceSlope: 0.0,
+            percentZone4: 0.05,
+            detectedTypeRaw: "Easy Run",
+            framboiseTags: ["prescribedDrill", "cadence_pyramids", "drill:Cadence Pyramids"],
+            primerSegmentEndOffsetSeconds: 420.0,
+            buckets: buckets
+        )
+
+        XCTAssertTrue(SessionSynthesisEngine.isWorkoutDayComplete(runs: [combinedRun]))
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [prior1, prior2, combinedRun],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        guard case .completedToday(let completedRun, _) = state else {
+            XCTFail("Expected 27-min combined workout with 420s primer boundary to transition to .completedToday")
+            return
+        }
+
+        XCTAssertNotNil(completedRun.completedPrimerRun, "Combined workout must surface completedPrimerRun")
+        XCTAssertEqual(state.completedPrimerRun, completedRun.completedPrimerRun)
+        XCTAssertEqual(completedRun.completedPrimerRun?.isPrimerDrill, true)
+        XCTAssertEqual(completedRun.completedPrimerRun?.durationFormatted, "7:00")
+        XCTAssertEqual(completedRun.completedPrimerRun?.distanceFormatted, "1.08 km")
+        XCTAssertEqual(completedRun.completedPrimerRun?.workoutType, "Cadence Pyramids")
+        XCTAssertEqual(completedRun.completedPrimerRun?.sourceRunRecordID, combinedRun.id)
+        XCTAssertTrue(
+            completedRun.completedPrimerRun?.letterGrade == "A" || completedRun.completedPrimerRun?.letterGrade == "A+",
+            "Primer scorecard evaluated over [0, 420] slice must pass: got \(completedRun.completedPrimerRun?.letterGrade ?? "nil")"
+        )
+
+        let allRuns = completedRun.allCompletedRunsToday
+        XCTAssertEqual(allRuns.count, 2)
+        XCTAssertEqual(allRuns[0].durationFormatted, "7:00")
+        XCTAssertEqual(allRuns[1].id, combinedRun.id)
+        XCTAssertEqual(allRuns[1].isPrimerDrill, false)
+        XCTAssertEqual(allRuns[1].durationFormatted, "20:00")
+        XCTAssertEqual(allRuns[1].distanceFormatted, "3.30 km")
+        XCTAssertEqual(allRuns[1].workoutType, "Easy Run")
+        XCTAssertNil(WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan)
+    }
+
+    @MainActor
+    func testCombinedWorkoutWithoutSegmentOffset_PreservesExistingDurationRules() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 11, minute: 0, second: 0, of: Date()) ?? Date()
+        let start = now.addingTimeInterval(-3600)
+
+        let standaloneMain = makeRun(
+            date: start,
+            duration: 1620.0,
+            distanceMeters: 4400.0,
+            workingAvgCadence: 156.0,
+            workingAvgHeartRate: 140.0,
+            detectedTypeRaw: "Easy Run"
+        )
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [standaloneMain],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        guard case .completedToday(let completedRun, _) = state else {
+            XCTFail("Expected standalone 27-min run without segment offset to complete today")
+            return
+        }
+
+        XCTAssertNil(completedRun.completedPrimerRun)
+        XCTAssertNil(state.completedPrimerRun)
+        XCTAssertEqual(completedRun.allCompletedRunsToday.count, 1)
+        XCTAssertEqual(completedRun.durationFormatted, "27:00")
+    }
+
+    @MainActor
+    func testPartialCombinedWorkoutWithPrimerSegmentOffset_StaysPreRunWithSlicedPrimerAttached() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 11, minute: 0, second: 0, of: Date()) ?? Date()
+        let start = now.addingTimeInterval(-2400)
+
+        let partialCombined = RunRecord(
+            hkWorkoutID: UUID(),
+            date: start,
+            totalDistanceMeters: 2200.0,
+            duration: 840.0, // 7m primer + 7m main (< 20m main and < 30m cumulative)
+            rawAvgPace: 380.0,
+            rawAvgHeartRate: 138.0,
+            rawAvgCadence: 154.0,
+            workingAvgPace: 380.0,
+            workingAvgCadence: 154.0,
+            workingAvgHeartRate: 138.0,
+            isIndoor: false,
+            paceCV: 0.05,
+            paceSlope: 0.0,
+            percentZone4: 0.05,
+            detectedTypeRaw: "Easy Run",
+            framboiseTags: ["prescribedDrill", "cadence_pyramids", "drill:Cadence Pyramids"],
+            primerSegmentEndOffsetSeconds: 420.0
+        )
+
+        XCTAssertFalse(SessionSynthesisEngine.isWorkoutDayComplete(runs: [partialCombined]))
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [partialCombined],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        guard case .preRun(let session) = state else {
+            XCTFail("Expected partial combined run with <20m main to stay .preRun")
+            return
+        }
+
+        XCTAssertNotNil(session.completedPrimerRun)
+        XCTAssertEqual(session.completedPrimerRun?.durationFormatted, "7:00")
+        XCTAssertEqual(session.completedPrimerRun?.workoutType, "Cadence Pyramids")
+        XCTAssertEqual(session.primerDurationMinutes, 7)
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan?.segments.count, 1)
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.intent.sessionPlan?.segments.first?.role, .mainRun)
+    }
+
+    @MainActor
+    func testEaseUpStrainTrajectoryDowngradesTodayAndAnchorsZonesToTempoFitness() {
+        let now = Date()
+
+        // Declining EF / rising HR across trailing 15d vs prior 15d -> .easeUp with ACWR < 1.40
+        // Combined with easy runs (~8:00/km) + tempo runs (~6:15–6:31/km) so unfiltered average is slow (~7:30/km)
+        // swiftlint:disable:next function_parameter_count
+        func makePacedRun(
+            daysAgo: Int,
+            duration: Double,
+            distance: Double,
+            pace: Double,
+            hr: Double,
+            cadence: Double,
+            zone4: Double,
+            type: String
+        ) -> RunRecord {
+            RunRecord(
+                hkWorkoutID: UUID(),
+                date: dateOffset(days: -daysAgo, from: now),
+                totalDistanceMeters: distance,
+                duration: duration,
+                rawAvgPace: pace,
+                rawAvgHeartRate: hr,
+                rawAvgCadence: cadence,
+                workingAvgPace: pace,
+                workingAvgCadence: cadence,
+                workingAvgHeartRate: hr,
+                workingDistanceMeters: distance,
+                workingDurationSeconds: duration,
+                isIndoor: true,
+                paceCV: 0.05,
+                paceSlope: 0.0,
+                percentZone4: zone4,
+                detectedTypeRaw: type,
+                dataSourceRaw: "wrist"
+            )
+        }
+
+        let history: [RunRecord] = [
+            // Older 16-28d window: healthy EF (~(1000/450)*60 / 136 = 0.98)
+            makePacedRun(daysAgo: 28, duration: 2400, distance: 5200, pace: 455, hr: 135, cadence: 151, zone4: 0.0, type: "Easy Run"),
+            makePacedRun(daysAgo: 24, duration: 2400, distance: 5300, pace: 450, hr: 136, cadence: 150, zone4: 0.0, type: "Easy Run"),
+            makePacedRun(daysAgo: 20, duration: 2540, distance: 6496, pace: 391, hr: 159, cadence: 155, zone4: 0.50, type: "Tempo Run"),
+            // Recent 3-13d window: higher HR / lower EF -> .easeUp
+            makePacedRun(daysAgo: 12, duration: 2500, distance: 5000, pace: 500, hr: 148, cadence: 147, zone4: 0.0, type: "Easy Run"),
+            makePacedRun(daysAgo: 8, duration: 2600, distance: 5050, pace: 515, hr: 150, cadence: 146, zone4: 0.0, type: "Easy Run"),
+            makePacedRun(daysAgo: 5, duration: 1909, distance: 5053, pace: 375, hr: 168, cadence: 156, zone4: 0.74, type: "Tempo Run")
+        ]
+
+        let trajectory = SessionSynthesisEngine.evaluate30DayTrajectory(from: history, now: now)
+        XCTAssertEqual(trajectory.verdict, .easeUp)
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: history,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            userHeightCm: 171.0,
+            now: now
+        )
+
+        guard case .preRun(let session) = state else {
+            XCTFail("Expected .preRun state")
+            return
+        }
+
+        XCTAssertNotEqual(session.sessionTitle, "10K Threshold Surges")
+        XCTAssertEqual(session.sessionTitle, "Zone 2 Easy Aerobic Maintenance")
+        XCTAssertTrue(session.isTrimmed)
+        XCTAssertTrue(session.readinessTriggerLead?.contains("Cumulative Strain") == true)
+
+        // Verify fitness anchor pace anchors Z4 threshold closer to demonstrated 6:15-6:31/km tempo fitness than 7:30/km easy average
+        let weightedBase = SessionSynthesisEngine.computeWeightedBaseline(from: history, priorTo: now)
+        let anchorPace = SessionSynthesisEngine.resolveFitnessAnchorPace(
+            from: history,
+            priorTo: now,
+            fallbackBaselinePace: weightedBase.pace
+        )
+        let zones = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: anchorPace, activeGoal: "10K Race")
+        XCTAssertLessThan(zones.zone4Threshold.highSecPerKm, 405.0)
     }
 }

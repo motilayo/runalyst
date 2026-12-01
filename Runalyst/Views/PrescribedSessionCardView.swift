@@ -1,5 +1,12 @@
 import SwiftUI
 
+enum WatchSessionLaunchState: Equatable {
+    case idle
+    case sending
+    case started
+    case failed(String)
+}
+
 /// Unified canonical prescribed session card shared across WorkoutsView and detail surfaces.
 /// Renders Pre-Run Primer + Main Run, or Rest & Structural Recovery with optional override.
 struct PrescribedSessionCardView: View {
@@ -10,9 +17,11 @@ struct PrescribedSessionCardView: View {
     var onPreviewPrimer: (() -> Void)?
     var onPreviewMainRun: (() -> Void)?
     var onScheduleFlushOverride: (() -> Void)?
+    var onStartTodaySession: (() async -> LaunchWatchResult)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showingRationaleExplainer = false
+    @State private var launchState: WatchSessionLaunchState = .idle
 
     private var effectiveIsToday: Bool {
         if let isToday {
@@ -59,9 +68,22 @@ struct PrescribedSessionCardView: View {
             } else {
                 activeSessionHeader
                 activeSessionContent
+                if shouldShowStartSessionCTA {
+                    startTodaySessionCTA
+                }
             }
         }
         .liquidGlass(cornerRadius: 16, padding: 16, accentColor: .purple)
+        .onChange(of: session) { _, _ in
+            if launchState != .sending {
+                launchState = .idle
+            }
+        }
+        .onChange(of: preferredWorkoutIsIndoor) { _, _ in
+            if launchState != .sending {
+                launchState = .idle
+            }
+        }
         .sheet(isPresented: $showingRationaleExplainer) {
             let parsed = parseRationale(session.groundedRationale)
             GlassBoxExplainerSheet(
@@ -354,6 +376,106 @@ struct PrescribedSessionCardView: View {
             VStack(spacing: 12) {
                 primerCard
                 mainRunCard
+            }
+        }
+    }
+
+    private var shouldShowStartSessionCTA: Bool {
+        effectiveIsToday && !session.isRestDay && session.intent != .fullRest && onStartTodaySession != nil
+    }
+
+    @ViewBuilder
+    private var startTodaySessionCTA: some View {
+        VStack(spacing: 6) {
+            Button {
+                triggerStartTodaySession()
+            } label: {
+                HStack(spacing: 8) {
+                    switch launchState {
+                    case .idle:
+                        Image(systemName: "applewatch")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                        Text("Start Today's Session")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                    case .sending:
+                        ProgressView()
+                            .tint(.white)
+                        Text("Sending…")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                    case .started:
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                        Text("Started on Watch")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                    case .failed:
+                        Image(systemName: "applewatch")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                        Text("Open Runalyst on your Watch")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                    }
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 14)
+                .background(ctaBackgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(launchState == .sending)
+            .accessibilityLabel(ctaAccessibilityLabel)
+            .accessibilityHint("Publishes today's session plan and launches Runalyst on your Apple Watch")
+
+            if case .failed = launchState {
+                Text("Your session plan is ready — open Runalyst on your Watch, or tap to retry.")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var ctaBackgroundColor: Color {
+        switch launchState {
+        case .idle:
+            return .green
+        case .sending:
+            return Color.green.opacity(0.8)
+        case .started:
+            return .blue
+        case .failed:
+            return .orange
+        }
+    }
+
+    private var ctaAccessibilityLabel: String {
+        switch launchState {
+        case .idle:
+            return "Start Today's Session"
+        case .sending:
+            return "Sending session to Apple Watch"
+        case .started:
+            return "Started on Watch"
+        case .failed:
+            return "Open Runalyst on your Watch"
+        }
+    }
+
+    private func triggerStartTodaySession() {
+        guard launchState != .sending, let onStartTodaySession else { return }
+        launchState = .sending
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+
+        Task { @MainActor in
+            let result = await onStartTodaySession()
+            switch result {
+            case .launched:
+                launchState = .started
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .failed(let message):
+                launchState = .failed(message)
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
         }
     }

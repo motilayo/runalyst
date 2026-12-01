@@ -94,6 +94,7 @@ struct DrillAdherenceCalculation {
     let isDualTarget: Bool
     let drillObj: PreRunDrill
     let intervalSummary: DrillIntervalSummary?
+    let effectivePercentZone4: Double
 }
 
 extension DrillExecutionScorecard {
@@ -107,62 +108,175 @@ extension DrillExecutionScorecard {
         baselineCadence: Double?,
         baselineOscillation: Double? = nil
     ) -> DrillAdherenceCalculation {
+        let primerEndOffset: Double? = {
+            guard let offset = runRecord.primerSegmentEndOffsetSeconds, offset > 0 else { return nil }
+            if !drillId.isAerobicContinuous || runRecord.prescribedDrillName == drillId.title {
+                return offset
+            }
+            return nil
+        }()
+        let effectiveDuration = primerEndOffset ?? runRecord.duration
+
+        let primerCoreBuckets: [TelemetryBucket] = {
+            guard let primerEndOffset, !runRecord.buckets.isEmpty else { return [] }
+            let allCore = runRecord.buckets.map { $0.toTelemetryBucket() }
+            return TelemetrySliceCore.sliceBuckets(
+                allCore,
+                startSeconds: 0.0,
+                endSeconds: primerEndOffset,
+                workoutStart: runRecord.date
+            )
+        }()
+
+        let primerPhaseSegments: [PhaseSegment] = {
+            guard let primerEndOffset, let sig = runRecord.signature, !sig.phaseSegments.isEmpty else {
+                return []
+            }
+            let slicedCore = TelemetrySliceCore.slicePhaseSegments(
+                sig.phaseSegments.map { $0.toIntervalPhaseSegment() },
+                startSeconds: 0.0,
+                endSeconds: primerEndOffset,
+                shiftToZero: false
+            )
+            return slicedCore.map(PhaseSegment.init(from:))
+        }()
+
         let template = DrillTemplate.template(for: drillId)
         let thirtyDayCadence = Int(baselineCadence ?? (runRecord.computeHistoricalBaselineCadence() ?? (runRecord.workingAvgCadence > 0 ? runRecord.workingAvgCadence : 155)))
         let targetCadence = runRecord.effectivePrescribedTargetCadence(drillId: drillId, baselineCadence: thirtyDayCadence)
             ?? template.calculateTargetCadence(thirtyDayCadence)
-        let drillObj = PreRunDrill(id: drillId, previousCadence: thirtyDayCadence, targetCadence: targetCadence)
-        let actualCadence = Int(round(runRecord.workingAvgCadence))
-        let actualHR = Int(round(runRecord.workingAvgHeartRate))
+        let isIndoor = runRecord.isIndoor ?? runRecord.signature?.isIndoor ?? false
+        let drillObj = PreRunDrill(id: drillId, previousCadence: thirtyDayCadence, targetCadence: targetCadence, isIndoor: isIndoor)
+
+        let calibratedCeilings = SessionSynthesisEngine.calibratedCeilings(for: runRecord)
+        let baseOsc = baselineOscillation ?? 9.5
+
+        let actualCadence: Int
+        let actualHR: Int
+        let currentOsc: Double
+        let effectivePercentZone4: Double
+        let effectiveWorkingPace: Double
+
+        if let primerEndOffset, !primerCoreBuckets.isEmpty {
+            let primerTrimmed = FramboiseCore.filterRunningSamples(buckets: primerCoreBuckets)
+            let primerWorking = FramboiseCore.calculateWorkingAverages(
+                trimmed: primerTrimmed,
+                rawWorkoutDuration: primerEndOffset,
+                rawWorkoutDistance: nil,
+                originalBucketCount: nil,
+                rawAvgStrideLength: nil
+            )
+            actualCadence = Int(round(primerWorking.workingCadence > 0 ? primerWorking.workingCadence : runRecord.workingAvgCadence))
+            actualHR = Int(round(primerWorking.workingHR > 0 ? primerWorking.workingHR : runRecord.workingAvgHeartRate))
+            currentOsc = (primerWorking.workingOscillation ?? 0) > 0
+                ? (primerWorking.workingOscillation ?? 9.5)
+                : (runRecord.workingAvgVerticalOscillation ?? runRecord.rawAvgVerticalOscillation ?? 9.5)
+            let maxHR = calibratedCeilings.map { Double($0.zone4TempoBPM) / 0.85 } ?? 190.0
+            effectivePercentZone4 = FramboiseCore.calculatePercentZone4(
+                bucketHRs: primerTrimmed.map(\.heartRateBPM),
+                maxHR: maxHR
+            )
+            effectiveWorkingPace = primerWorking.workingPace > 0 ? primerWorking.workingPace : runRecord.workingAvgPace
+        } else if primerEndOffset != nil, !primerPhaseSegments.isEmpty {
+            let totalSegDur = primerPhaseSegments.reduce(0.0) { $0 + $1.durationSeconds }
+            let segCad = totalSegDur > 0
+                ? primerPhaseSegments.reduce(0.0) { $0 + ($1.avgCadence * $1.durationSeconds) } / totalSegDur
+                : 0.0
+            let validHRSegs = primerPhaseSegments.filter { $0.avgHR > 0 && $0.durationSeconds > 0 }
+            let hrDur = validHRSegs.reduce(0.0) { $0 + $1.durationSeconds }
+            let segHR = hrDur > 0
+                ? validHRSegs.reduce(0.0) { $0 + ($1.avgHR * $1.durationSeconds) } / hrDur
+                : 0.0
+            let validPaceSegs = primerPhaseSegments.filter { $0.avgPace > 0 && $0.durationSeconds > 0 }
+            let paceDur = validPaceSegs.reduce(0.0) { $0 + $1.durationSeconds }
+            let segPace = paceDur > 0
+                ? validPaceSegs.reduce(0.0) { $0 + ($1.avgPace * $1.durationSeconds) } / paceDur
+                : 0.0
+
+            actualCadence = Int(round(segCad > 0 ? segCad : runRecord.workingAvgCadence))
+            actualHR = Int(round(segHR > 0 ? segHR : runRecord.workingAvgHeartRate))
+            currentOsc = runRecord.workingAvgVerticalOscillation ?? runRecord.rawAvgVerticalOscillation ?? 9.5
+            effectivePercentZone4 = runRecord.percentZone4
+            effectiveWorkingPace = segPace > 0 ? segPace : runRecord.workingAvgPace
+        } else {
+            actualCadence = Int(round(runRecord.workingAvgCadence))
+            actualHR = Int(round(runRecord.workingAvgHeartRate))
+            currentOsc = runRecord.workingAvgVerticalOscillation ?? runRecord.rawAvgVerticalOscillation ?? 9.5
+            effectivePercentZone4 = runRecord.percentZone4
+            effectiveWorkingPace = runRecord.workingAvgPace
+        }
 
         let isHRTarget = drillId.isHeartRateTargeted
         let isDualTarget = (drillId == .tempoSurges)
         let targetCadenceStr = drillObj.computedCadence ?? "Steady"
-
-        let currentOsc = runRecord.workingAvgVerticalOscillation ?? runRecord.rawAvgVerticalOscillation ?? 9.5
-        let baseOsc = baselineOscillation ?? 9.5
         let oscDelta = currentOsc - baseOsc
 
         let intervalSummary: DrillIntervalSummary? = {
+            if let primerEndOffset, !runRecord.buckets.isEmpty, !isHRTarget, !drillId.isAerobicContinuous {
+                if let parsed = DrillIntervalSummary.from(tags: runRecord.framboiseTags, drillId: drillId),
+                   runRecord.framboiseTags.contains(where: { $0.hasPrefix("drillRepDetails:") }) {
+                    return parsed
+                }
+                return DrillIntervalEvaluator.evaluate(
+                    buckets: runRecord.buckets,
+                    drillId: drillId,
+                    baselineCadence: thirtyDayCadence,
+                    workoutDuration: runRecord.duration,
+                    oscDelta: oscDelta,
+                    targetCadenceOverride: targetCadence,
+                    primerSegmentEndOffsetSeconds: primerEndOffset,
+                    workoutStartDate: runRecord.date,
+                    isIndoor: isIndoor
+                )
+            }
             if let parsed = DrillIntervalSummary.from(tags: runRecord.framboiseTags, drillId: drillId) {
                 return parsed
             }
             if !isHRTarget && !drillId.isAerobicContinuous {
                 return DrillIntervalEvaluator.evaluate(
-                    buckets: [],
+                    buckets: runRecord.buckets,
                     drillId: drillId,
                     baselineCadence: thirtyDayCadence,
                     workoutDuration: runRecord.duration,
                     oscDelta: oscDelta,
-                    targetCadenceOverride: targetCadence
+                    targetCadenceOverride: targetCadence,
+                    primerSegmentEndOffsetSeconds: primerEndOffset,
+                    workoutStartDate: runRecord.date,
+                    isIndoor: isIndoor
                 )
             }
             return nil
         }()
 
-        let analysisContext = WorkoutAnalysisContext(
-            runRecord: runRecord,
-            runSignature: runRecord.signature,
-            macroProfile: nil,
-            recoveryTimeline: RecoveryTimeline(
-                now: Date(),
-                lastHard: nil,
-                hardSessionsLast72h: 0,
-                requiredHours: 48,
-                state: .productive
-            ),
-            baselineStats: baselineCadence.map { (avgPace: runRecord.workingAvgPace, avgCadence: $0, avgHR: runRecord.workingAvgHeartRate) }
-        )
-        let intervalEvals = analysisContext.intervalEvaluations
+        let effectiveSignature: RunSignature? = {
+            guard let sig = runRecord.signature else { return nil }
+            guard primerEndOffset != nil else { return sig }
+            return RunSignature(
+                classification: sig.classification,
+                confidence: sig.confidence,
+                probabilities: sig.probabilities,
+                anomalies: sig.anomalies,
+                cadenceFloor: sig.cadenceFloor,
+                phaseSegments: primerPhaseSegments,
+                dataSource: sig.dataSource,
+                isIndoor: sig.isIndoor,
+                needsInclineReview: sig.needsInclineReview,
+                splits: sig.splits,
+                peakHeartRateBPM: sig.peakHeartRateBPM
+            )
+        }()
+
+        let consolidatedPrimerPhases = FramboiseEngine.consolidatePhaseSegments(effectiveSignature?.phaseSegments ?? [])
+        let intervalEvals = WorkoutAnalysisContext.computeIntervalEvaluations(from: consolidatedPrimerPhases)
 
         let displayReps: [DrillDisplayRep] = {
             if let summary = intervalSummary, summary.totalIntervals > 1, !summary.reps.isEmpty {
                 let durationCategory: DrillDuration = {
-                    if runRecord.duration <= 720 { return .tenMinutes }
-                    if runRecord.duration >= 1500 { return .thirtyMinutes }
+                    if effectiveDuration <= 720 { return .tenMinutes }
+                    if effectiveDuration >= 1500 { return .thirtyMinutes }
                     return .fifteenMinutes
                 }()
-                let sched = DrillSchedule.schedule(for: drillId, duration: durationCategory)
+                let sched = DrillSchedule.schedule(for: drillId, duration: durationCategory, isIndoor: isIndoor)
 
                 let fallbackDuration: Double? = {
                     if drillObj.intervalSpec.workSeconds > 0 {
@@ -197,8 +311,8 @@ extension DrillExecutionScorecard {
                     }()
 
                     let fallbackWorkPace: String? = {
-                        if runRecord.workingAvgPace > 0 {
-                            return PaceFormatter.formatPace(secondsPerKilometer: runRecord.workingAvgPace)
+                        if effectiveWorkingPace > 0 {
+                            return PaceFormatter.formatPace(secondsPerKilometer: effectiveWorkingPace)
                         }
                         return nil
                     }()
@@ -266,8 +380,8 @@ extension DrillExecutionScorecard {
             return []
         }()
 
-        let heightFloor = analysisContext.runnerProfile.heightAdjustedCadenceFloor
-        let isRecovery = drillId == .aerobicFlush || runRecord.detectedTypeRaw == "Recovery Run" || (runRecord.percentZone4 <= 0.02 && actualHR > 0 && actualHR <= 135)
+        let heightFloor = RunnerProfile.compute(from: [runRecord], now: runRecord.date).heightAdjustedCadenceFloor
+        let isRecovery = drillId == .aerobicFlush || runRecord.detectedTypeRaw == "Recovery Run" || (effectivePercentZone4 <= 0.02 && actualHR > 0 && actualHR <= 135)
         let effectiveFloor = isRecovery ? max(138, heightFloor - 10) : heightFloor
 
         let adherenceInput = DrillAdherenceInputCore(
@@ -280,7 +394,7 @@ extension DrillExecutionScorecard {
             targetCadenceUpper: drillObj.effectiveTargetCadence?.upperBound,
             targetCadenceString: targetCadenceStr,
             targetHeartRateZone: drillId.targetHeartRateZone,
-            percentZone4: runRecord.percentZone4,
+            percentZone4: effectivePercentZone4,
             oscDelta: oscDelta,
             isHeartRateTargeted: isHRTarget,
             isAerobicContinuous: drillId.isAerobicContinuous,
@@ -291,7 +405,7 @@ extension DrillExecutionScorecard {
             intervalSummaryVerdict: intervalSummary?.verdict,
             repsTotalCount: displayReps.count,
             repsMetCount: displayReps.filter(\.isMet).count,
-            calibratedZone2CeilingBPM: SessionSynthesisEngine.calibratedCeilings(for: runRecord)?.zone2BaseBPM
+            calibratedZone2CeilingBPM: calibratedCeilings?.zone2BaseBPM
         )
         let adherenceResult = DrillAdherenceCore.evaluateAdherence(input: adherenceInput)
         let effectiveMetCount = adherenceResult.effectiveMetCount
@@ -317,7 +431,8 @@ extension DrillExecutionScorecard {
             isHRTarget: isHRTarget,
             isDualTarget: isDualTarget,
             drillObj: drillObj,
-            intervalSummary: intervalSummary
+            intervalSummary: intervalSummary,
+            effectivePercentZone4: effectivePercentZone4
         )
     }
 

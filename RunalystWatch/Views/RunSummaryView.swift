@@ -16,7 +16,7 @@ public struct RunSummaryView: View {
 
     public var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            WatchAmbientAuraBackground(color: WatchColor.cadence, intensity: 0.22)
 
             ScrollView {
                 VStack(spacing: 8) {
@@ -98,18 +98,14 @@ public struct RunSummaryView: View {
                     iconColor: WatchColor.cadence
                 )
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .padding(.horizontal, 4)
-            .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-            )
+            .background(Color.white.opacity(0.07))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.top, 2)
         }
         .padding(10)
-        .watchLiquidGlass(accent: WatchColor.cadence, cornerRadius: 14, isProminent: true)
+        .watchLiquidGlass(accent: WatchColor.cadence, cornerRadius: 16, isProminent: true)
     }
 
     private func summaryStatColumn(icon: String, label: String, value: String, iconColor: Color) -> some View {
@@ -170,7 +166,8 @@ public struct RunSummaryView: View {
                     .foregroundStyle(.secondary)
             }
             Text(bullet)
-                .font(.system(size: 10, design: .rounded))
+                .font(.system(size: 12, design: .rounded))
+                .lineSpacing(2)
                 .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -183,11 +180,20 @@ public struct RunSummaryView: View {
         } label: {
             Text("Done")
                 .font(.system(.headline, design: .rounded))
-                .fontWeight(.semibold)
+                .fontWeight(.bold)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(.black)
-                .background(WatchColor.cadence)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [WatchColor.cadence, WatchColor.cadence.opacity(0.84)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                )
+                .clipShape(Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .padding(.top, 2)

@@ -3,111 +3,71 @@ import Foundation
 /// Pure deterministic weekday templates and continuous horizon synthesis.
 public enum SessionHorizonCore {
 
-    public static func templateSpecForWeekday(
-        weekday: Int,
-        activeGoal: String,
-        experienceLevel: String,
-        useMetric: Bool
-    ) -> WeekdayTemplateSpec {
-        let (_, defaultMins) = SessionSynthesisCore.aerobicDurationForExperience(experienceLevel)
+    // MARK: - Progressive Long Runs & Frequency Adaptation
 
-        if activeGoal.localizedCaseInsensitiveContains("5K") {
-            switch weekday {
-            case 1:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Aerobic Consistency Run (5 km)" : "Aerobic Consistency Run (3 mi)", intensityZone: .zone2Base, minutesLow: 25, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
-            case 2:
-                return WeekdayTemplateSpec(kind: "run", title: "4x800m 5K Rhythm Intervals (35m)", intensityZone: .zone5Interval, minutesLow: 30, minutesHigh: 35, primerTitle: "Rhythm Intervals", iconName: "flag.fill")
-            case 3:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "5 km Easy Aerobic Run" : "3 mi Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 25, minutesHigh: 30, primerTitle: nil, iconName: "figure.run")
-            case 4:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 5:
-                return WeekdayTemplateSpec(kind: "run", title: "8x1 min Hill Surges (30m)", intensityZone: .zone5Interval, minutesLow: 25, minutesHigh: 30, primerTitle: "Cadence Pyramids", iconName: "flag.fill")
-            case 6:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "5 km Easy Aerobic Run" : "3 mi Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 25, minutesHigh: 30, primerTitle: nil, iconName: "figure.run")
-            case 7:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Long Run 7 km" : "Long Run 4.5 mi", intensityZone: .zone2Base, minutesLow: 40, minutesHigh: 50, primerTitle: nil, iconName: "point.topleft.down.to.point.bottomright.curvepath.fill")
-            default:
-                return WeekdayTemplateSpec(kind: "run", title: "Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
+    /// Calculates deterministic progressive long-run distance in kilometers, scaled by phase and clamped per goal.
+    public static func progressiveLongRunKm(
+        activeGoal: String,
+        phase: TrainingPhase,
+        runs: [SynthesisRunSample],
+        now: Date,
+        calendar: Calendar
+    ) -> Double {
+        let (minKm, maxKm, defaultKm): (Double, Double, Double) = {
+            if activeGoal.localizedCaseInsensitiveContains("5K") {
+                return (6.0, 10.0, 7.0)
+            } else if activeGoal.localizedCaseInsensitiveContains("10K") {
+                return (8.0, 14.0, 10.0)
+            } else if activeGoal.localizedCaseInsensitiveContains("Half") {
+                return (12.0, 21.0, 12.0)
+            } else if activeGoal.localizedCaseInsensitiveContains("Marathon") {
+                return (14.0, 32.0, 14.0)
+            } else {
+                return (6.0, 12.0, 8.0)
             }
-        } else if activeGoal.localizedCaseInsensitiveContains("10K") {
-            switch weekday {
-            case 1:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Aerobic Consistency Run (6 km)" : "Aerobic Consistency Run (3.5 mi)", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 40, primerTitle: nil, iconName: "figure.run")
-            case 2:
-                return WeekdayTemplateSpec(kind: "run", title: "5x1 km Threshold Intervals (40m)", intensityZone: .zone4Tempo, minutesLow: 35, minutesHigh: 40, primerTitle: "Rhythm Intervals", iconName: "flag.fill")
-            case 3:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
-            case 4:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 5:
-                return WeekdayTemplateSpec(kind: "run", title: "Tempo Progression (35m)", intensityZone: .zone4Tempo, minutesLow: 30, minutesHigh: 35, primerTitle: "Tempo Surges", iconName: "bolt.fill")
-            case 6:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
-            case 7:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Long Run 10 km" : "Long Run 6 mi", intensityZone: .zone2Base, minutesLow: 50, minutesHigh: 65, primerTitle: nil, iconName: "point.topleft.down.to.point.bottomright.curvepath.fill")
-            default:
-                return WeekdayTemplateSpec(kind: "run", title: "Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
-            }
-        } else if activeGoal.localizedCaseInsensitiveContains("Half") || activeGoal.localizedCaseInsensitiveContains("Marathon") {
-            switch weekday {
-            case 1:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Aerobic Consistency Run (8 km)" : "Aerobic Consistency Run (5 mi)", intensityZone: .zone2Base, minutesLow: 40, minutesHigh: 50, primerTitle: nil, iconName: "figure.run")
-            case 2:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 2 Steady (45m)", intensityZone: .zone3Steady, minutesLow: 40, minutesHigh: 45, primerTitle: "Cadence Pyramids", iconName: "figure.run")
-            case 3:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: nil, iconName: "figure.run")
-            case 4:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 5:
-                return WeekdayTemplateSpec(kind: "run", title: "Tempo Surges (35m)", intensityZone: .zone4Tempo, minutesLow: 30, minutesHigh: 35, primerTitle: "Tempo Surges", iconName: "bolt.fill")
-            case 6:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 1 Recovery Flush (40m)", intensityZone: .zone1Flush, minutesLow: 35, minutesHigh: 40, primerTitle: nil, iconName: "leaf.fill")
-            case 7:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Long Run 14 km" : "Long Run 8.5 mi", intensityZone: .zone2Base, minutesLow: 70, minutesHigh: 90, primerTitle: nil, iconName: "point.topleft.down.to.point.bottomright.curvepath.fill")
-            default:
-                return WeekdayTemplateSpec(kind: "run", title: "Easy Aerobic Run", intensityZone: .zone2Base, minutesLow: 35, minutesHigh: 45, primerTitle: nil, iconName: "figure.run")
-            }
-        } else if activeGoal.localizedCaseInsensitiveContains("Recovery") || activeGoal.localizedCaseInsensitiveContains("Injury") {
-            switch weekday {
-            case 1:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 1 Easy Aerobic (30m)", intensityZone: .zone1Flush, minutesLow: 25, minutesHigh: 30, primerTitle: nil, iconName: "leaf.fill")
-            case 2:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest & Mobility Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 3:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 1 Recovery Flush (25m)", intensityZone: .zone1Flush, minutesLow: 20, minutesHigh: 25, primerTitle: nil, iconName: "leaf.fill")
-            case 4:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 5:
-                return WeekdayTemplateSpec(kind: "run", title: "Walk-Jog Progression (20m)", intensityZone: .zone1Flush, minutesLow: 15, minutesHigh: 20, primerTitle: nil, iconName: "leaf.fill")
-            case 6:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 7:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 1 Easy Aerobic (30m)", intensityZone: .zone1Flush, minutesLow: 25, minutesHigh: 30, primerTitle: nil, iconName: "leaf.fill")
-            default:
-                return WeekdayTemplateSpec(kind: "run", title: "Recovery Flush (20m)", intensityZone: .zone1Flush, minutesLow: 15, minutesHigh: 20, primerTitle: nil, iconName: "leaf.fill")
-            }
-        } else {
-            // Base Building
-            switch weekday {
-            case 1:
-                return WeekdayTemplateSpec(kind: "run", title: "Aerobic Consistency Run (35m)", intensityZone: .zone2Base, minutesLow: 30, minutesHigh: 35, primerTitle: "Cadence Pyramids", iconName: "figure.run")
-            case 2:
-                return WeekdayTemplateSpec(kind: "run", title: useMetric ? "Aerobic Long Run (8 km)" : "Aerobic Long Run (5 mi)", intensityZone: .zone2Base, minutesLow: 45, minutesHigh: 55, primerTitle: "Strides", iconName: "point.topleft.down.to.point.bottomright.curvepath.fill")
-            case 3:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 2 Easy Aerobic Base", intensityZone: .zone2Base, minutesLow: max(25, defaultMins - 5), minutesHigh: defaultMins, primerTitle: "Cadence Pyramids", iconName: "figure.run")
-            case 4:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            case 5:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 1 Recovery Flush (40m)", intensityZone: .zone1Flush, minutesLow: 35, minutesHigh: 40, primerTitle: "Optional 10m Walk", iconName: "leaf.fill")
-            case 6:
-                return WeekdayTemplateSpec(kind: "run", title: "Aerobic Consistency Run (30m)", intensityZone: .zone2Base, minutesLow: 25, minutesHigh: 30, primerTitle: "Rhythm Intervals", iconName: "figure.run")
-            case 7:
-                return WeekdayTemplateSpec(kind: "rest", title: "Rest Day", intensityZone: .rest, minutesLow: 0, minutesHigh: 0, primerTitle: nil, iconName: "bed.double.fill")
-            default:
-                return WeekdayTemplateSpec(kind: "run", title: "Zone 2 Steady (40m)", intensityZone: .zone2Base, minutesLow: 35, minutesHigh: 40, primerTitle: nil, iconName: "figure.run")
+        }()
+
+        let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: now) ?? now.addingTimeInterval(-30 * 86400)
+        let recentRuns = runs.filter { $0.date >= thirtyDaysAgo && $0.date <= now }
+
+        guard !recentRuns.isEmpty else {
+            return defaultKm
+        }
+
+        if let latest = recentRuns.sorted(by: { $0.date > $1.date }).first {
+            let startOfNow = calendar.startOfDay(for: now)
+            let startOfLatest = calendar.startOfDay(for: latest.date)
+            let daysSinceLatest = calendar.dateComponents([.day], from: startOfLatest, to: startOfNow).day
+                ?? Int(now.timeIntervalSince(latest.date) / 86400)
+            if daysSinceLatest > 14 {
+                return defaultKm
             }
         }
+
+        let recentMaxKm = (recentRuns.map(\.distanceMeters).max() ?? 0.0) / 1000.0
+        guard recentMaxKm > 0.0 else {
+            return defaultKm
+        }
+
+        let scale = (phase == .taper) ? 0.65 : 1.10
+        let scaledKm = recentMaxKm * scale
+        let roundedKm = (scaledKm * 10.0).rounded() / 10.0
+
+        return min(maxKm, max(minKm, roundedKm))
+    }
+
+    /// Resolves target active run days per week clamped to [3, 6], defaulting to 6 when both are unset.
+    public static func effectiveWeeklyRunDays(
+        targetDaysPerWeek: Int?,
+        trailingActiveDays: Int?
+    ) -> Int {
+        if let target = targetDaysPerWeek {
+            return min(6, max(3, target))
+        }
+        if let trailing = trailingActiveDays, trailing > 0 {
+            return min(6, max(3, trailing))
+        }
+        return 6
     }
 
     // MARK: - Steady-State Drift & Dynamic Heart Rate Math
@@ -116,7 +76,7 @@ public enum SessionHorizonCore {
     ///
     /// Structured interval, tempo surge, or hill repeat workouts naturally produce large HR surges across work bouts
     /// and are strictly excluded. For continuous runs, skips initial cold-start lag (using split 1 when >= 3 splits exist)
-    /// and requires a heart rate rise of at least 12 BPM at a steady or decelerating pace.
+    /// and requires a heart rate rise of at least 12 BPM at a steady or decelerating pace (excluding severe walking deceleration > 25 s/km).
     public static func evaluateSteadyStateSplitDrift(
         splits: [(pace: Double, hr: Int)],
         isIntervalOrTempo: Bool
@@ -128,8 +88,8 @@ public enum SessionHorizonCore {
         let finalSplit = splits[splits.count - 1]
 
         let paceDelta = finalSplit.pace - baselineSplit.pace
-        // Ensure steady pace (within 15 s/km) or natural fatigue deceleration (paceDelta >= -5.0 s/km)
-        let isSteadyOrSlower = abs(paceDelta) <= 15.0 || paceDelta >= -5.0
+        // Ensure steady pace or natural fatigue deceleration, strictly excluding severe walking deceleration (> 25.0 s/km)
+        let isSteadyOrSlower = paceDelta >= -5.0 && paceDelta <= 25.0
         guard isSteadyOrSlower else { return nil }
 
         let hrRise = finalSplit.hr - baselineSplit.hr
@@ -144,8 +104,8 @@ public enum SessionHorizonCore {
         zone: SessionIntensityZone,
         zone1Ceiling: Int = 135,
         zone2Ceiling: Int = 148,
-        zone3Ceiling: Int = 158,
-        zone4Ceiling: Int = 168
+        zone4TempoCeiling: Int = 158,
+        zone5IntervalCeiling: Int = 168
     ) -> String {
         switch zone {
         case .rest:
@@ -155,11 +115,13 @@ public enum SessionHorizonCore {
         case .zone2Base, .zone3Steady:
             return "< \(zone2Ceiling) BPM"
         case .zone4Tempo:
-            return "< \(zone3Ceiling) BPM"
+            return "< \(zone4TempoCeiling) BPM"
         case .zone5Interval:
-            return "< \(zone4Ceiling) BPM"
+            return "< \(zone5IntervalCeiling) BPM"
         }
     }
+
+    // MARK: - Horizon Synthesis
 
     public static func synthesizeHorizon(
         startDate: Date,
@@ -170,18 +132,100 @@ public enum SessionHorizonCore {
         isTomorrowRest: Bool = false,
         hasRecentLongRun: Bool = false,
         recoveryHoursRemaining: Double = 0.0,
+        isDeloadActive: Bool = false,
+        trailingActiveDays: Int? = nil,
         zone1Ceiling: Int = 135,
         zone2Ceiling: Int = 148,
-        zone3Ceiling: Int = 158,
-        zone4Ceiling: Int = 168
+        zone4TempoCeiling: Int = 158,
+        zone5IntervalCeiling: Int = 168
     ) -> [SynthesizedHorizonDay] {
         var days: [SynthesizedHorizonDay] = []
         let cal = context.calendar
         let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
-        let weightedBase = SessionSynthesisCore.computeWeightedBaseline(from: runs, priorTo: startDate)
-        let matrix = TrainingZoneCore.calculateZones(anchorPaceSecPerKm: weightedBase.pace, activeGoal: context.activeGoal)
+        let weightedBase = SessionSynthesisCore.computeWeightedBaseline(from: runs, priorTo: startDate, calendar: cal)
+        let thirtyDaysAgoHorizon = cal.date(byAdding: .day, value: -30, to: startDate)
+            ?? startDate.addingTimeInterval(-30 * 86400)
+        let anchorSamples = runs
+            .filter { $0.date >= thirtyDaysAgoHorizon && $0.date <= startDate }
+            .map { run in
+                TrainingZoneAnchorSample(
+                    workingAvgPaceSecPerKm: run.workingAvgPaceSecPerKm,
+                    workingAvgHeartRateBPM: run.workingAvgHeartRateBPM,
+                    percentZone4: run.percentZone4,
+                    detectedType: run.detectedType,
+                    durationSeconds: run.durationSeconds,
+                    isPrimer: run.isPrimer
+                )
+            }
+        let anchorPace = TrainingZoneCore.resolveFitnessAnchorPace(
+            samples: anchorSamples,
+            fallbackBaselinePaceSecPerKm: weightedBase.pace
+        )
+        let matrix = TrainingZoneCore.calculateZones(
+            anchorPaceSecPerKm: anchorPace,
+            activeGoal: context.activeGoal,
+            targetPaceSecPerKm: context.targetPaceSecPerKm
+        )
         let floorSPM = SessionSynthesisCore.heightAdjustedCadenceFloor(heightCm: context.userHeightCm)
+
+        let phase = SessionSynthesisCore.resolveTrainingPhase(
+            activeGoal: context.activeGoal,
+            targetDate: context.targetDate,
+            now: context.now,
+            runs: runs,
+            calendar: cal
+        )
+
+        let longRunKm = progressiveLongRunKm(
+            activeGoal: context.activeGoal,
+            phase: phase,
+            runs: runs,
+            now: context.now,
+            calendar: cal
+        )
+
+        let effectiveDays = effectiveWeeklyRunDays(
+            targetDaysPerWeek: context.targetDaysPerWeek,
+            trailingActiveDays: trailingActiveDays
+        )
+
+        let trajectory = SessionSynthesisCore.evaluate30DayTrajectory(
+            from: runs,
+            now: startDate,
+            calendar: cal
+        )
+
+        let latestRun = runs.sorted { $0.date > $1.date }.first
+        let limiters: SessionSynthesisCore.RecentLimiterAssessment? = {
+            guard let latest = latestRun else { return nil }
+            return SessionSynthesisCore.detectRecentLimiters(
+                verticalRatio: latest.verticalRatio,
+                verticalOscillationCm: latest.verticalOscillationCm,
+                cadenceSPM: latest.workingAvgCadenceSPM,
+                cadenceFloor: floorSPM,
+                hasCadenceFadeTag: latest.hadCadenceFade,
+                cadenceSlope: nil,
+                splitCadences: []
+            )
+        }()
+
+        let needsDowngrade = (trajectory.verdict == .easeUp) || isDeloadActive
+
+        var limiterPrimerToAttach: String? = {
+            guard let lim = limiters else { return nil }
+            if lim.hadExcessiveBounce {
+                return "Cadence Pyramids"
+            } else if lim.hadCadenceFade {
+                return "Rhythm Intervals"
+            }
+            return nil
+        }()
+
+        let longRunWeekday = context.preferredLongRunWeekday ?? 7
+        let restDaysSet = restWeekdays(effectiveDays: effectiveDays, longRunWeekday: longRunWeekday)
+        let isRecoveryGoal = context.activeGoal.localizedCaseInsensitiveContains("Recovery")
+            || context.activeGoal.localizedCaseInsensitiveContains("Injury")
 
         for offset in 0..<daysCount {
             guard let targetDate = cal.date(byAdding: .day, value: offset, to: startDate) else { continue }
@@ -200,9 +244,64 @@ public enum SessionHorizonCore {
                 weekday: weekday,
                 activeGoal: context.activeGoal,
                 experienceLevel: context.experienceLevel,
-                useMetric: context.useMetric
+                useMetric: context.useMetric,
+                phase: phase
             )
 
+            // Progressive long-run placement on designated weekday
+            if !isRecoveryGoal && (weekday == longRunWeekday || (context.preferredLongRunWeekday == nil && weekday == 7)) {
+                template = makeLongRunTemplate(
+                    km: longRunKm,
+                    activeGoal: context.activeGoal,
+                    useMetric: context.useMetric,
+                    experienceLevel: context.experienceLevel,
+                    phase: phase
+                )
+            } else if context.preferredLongRunWeekday != nil && weekday == 7 && !isRecoveryGoal {
+                template = WeekdayTemplateSpec(
+                    kind: "run",
+                    title: context.useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run",
+                    intensityZone: .zone2Base,
+                    minutesLow: 30,
+                    minutesHigh: 35,
+                    primerTitle: nil,
+                    iconName: "figure.run"
+                )
+            }
+
+            // Frequency reduction to rest days
+            if effectiveDays < 6 && !isRecoveryGoal {
+                if restDaysSet.contains(weekday) {
+                    template = WeekdayTemplateSpec(
+                        kind: "rest",
+                        title: "Rest Day",
+                        intensityZone: .rest,
+                        minutesLow: 0,
+                        minutesHigh: 0,
+                        primerTitle: nil,
+                        iconName: "bed.double.fill"
+                    )
+                } else if effectiveDays == 3 && (template.intensityZone == .zone4Tempo || template.intensityZone == .zone5Interval) && weekday != 2 && weekday != 3 {
+                    let easyTitle: String = {
+                        if context.activeGoal.localizedCaseInsensitiveContains("5K") {
+                            return context.useMetric ? "5 km Easy Aerobic Run" : "3 mi Easy Aerobic Run"
+                        } else {
+                            return context.useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run"
+                        }
+                    }()
+                    template = WeekdayTemplateSpec(
+                        kind: "run",
+                        title: easyTitle,
+                        intensityZone: .zone2Base,
+                        minutesLow: 30,
+                        minutesHigh: 35,
+                        primerTitle: nil,
+                        iconName: "figure.run"
+                    )
+                }
+            }
+
+            // Recovery & rest overrides on first day
             if isFirstDay && isTomorrowRecovery {
                 template = WeekdayTemplateSpec(
                     kind: "run",
@@ -240,37 +339,61 @@ public enum SessionHorizonCore {
                     primerTitle: nil,
                     iconName: "figure.run"
                 )
-            } else if offset == 4 && !hasRecentLongRun && !days.contains(where: { $0.sessionTitle.lowercased().contains("long") }) {
-                if context.activeGoal.localizedCaseInsensitiveContains("5K") {
-                    template = WeekdayTemplateSpec(
-                        kind: "run",
-                        title: context.useMetric ? "Long Run 7 km" : "Long Run 4.5 mi",
-                        intensityZone: .zone2Base,
-                        minutesLow: 40,
-                        minutesHigh: 50,
-                        primerTitle: nil,
-                        iconName: "point.topleft.down.to.point.bottomright.curvepath.fill"
+            } else if offset == 4 && !hasRecentLongRun && !days.contains(where: { $0.sessionTitle.lowercased().contains("long") }) && !isRecoveryGoal {
+                let willEncounterLongRunDay = (offset..<daysCount).contains { futureOffset in
+                    guard let futureDate = cal.date(byAdding: .day, value: futureOffset, to: startDate) else { return false }
+                    let fw = cal.component(.weekday, from: cal.startOfDay(for: futureDate))
+                    return fw == longRunWeekday
+                }
+                if !willEncounterLongRunDay {
+                    template = makeLongRunTemplate(
+                        km: longRunKm,
+                        activeGoal: context.activeGoal,
+                        useMetric: context.useMetric,
+                        experienceLevel: context.experienceLevel,
+                        phase: phase
                     )
-                } else if context.activeGoal.localizedCaseInsensitiveContains("10K") {
+                }
+            }
+
+            // Trajectory / deload intensity downgrade
+            if needsDowngrade && (template.intensityZone == .zone4Tempo || template.intensityZone == .zone5Interval) {
+                let easyTitle: String = {
+                    if context.activeGoal.localizedCaseInsensitiveContains("5K") {
+                        return context.useMetric ? "5 km Easy Aerobic Run" : "3 mi Easy Aerobic Run"
+                    } else {
+                        return context.useMetric ? "6 km Easy Aerobic Run" : "3.5 mi Easy Aerobic Run"
+                    }
+                }()
+                let trimmedLow = max(20, Int(round(Double(template.minutesLow) * 0.80)))
+                let trimmedHigh = max(trimmedLow, Int(round(Double(template.minutesHigh) * 0.80)))
+                template = WeekdayTemplateSpec(
+                    kind: "run",
+                    title: easyTitle,
+                    intensityZone: .zone2Base,
+                    minutesLow: trimmedLow,
+                    minutesHigh: trimmedHigh,
+                    primerTitle: nil,
+                    iconName: "figure.run"
+                )
+            }
+
+            // Limiter primer attachment on next eligible day
+            if let primer = limiterPrimerToAttach {
+                if template.kind != "rest"
+                    && (template.intensityZone == .zone2Base || template.intensityZone == .zone3Steady)
+                    && template.primerTitle == nil
+                    && !template.title.lowercased().contains("long") {
                     template = WeekdayTemplateSpec(
-                        kind: "run",
-                        title: context.useMetric ? "Long Run 10 km" : "Long Run 6 mi",
-                        intensityZone: .zone2Base,
-                        minutesLow: 50,
-                        minutesHigh: 65,
-                        primerTitle: nil,
-                        iconName: "point.topleft.down.to.point.bottomright.curvepath.fill"
+                        kind: template.kind,
+                        title: template.title,
+                        intensityZone: template.intensityZone,
+                        minutesLow: template.minutesLow,
+                        minutesHigh: template.minutesHigh,
+                        primerTitle: primer,
+                        iconName: template.iconName
                     )
-                } else if context.activeGoal.localizedCaseInsensitiveContains("Half") || context.activeGoal.localizedCaseInsensitiveContains("Marathon") {
-                    template = WeekdayTemplateSpec(
-                        kind: "run",
-                        title: context.useMetric ? "Long Run 14 km" : "Long Run 8.5 mi",
-                        intensityZone: .zone2Base,
-                        minutesLow: 70,
-                        minutesHigh: 90,
-                        primerTitle: nil,
-                        iconName: "point.topleft.down.to.point.bottomright.curvepath.fill"
-                    )
+                    limiterPrimerToAttach = nil
                 }
             }
 
@@ -285,8 +408,8 @@ public enum SessionHorizonCore {
                     zone: template.intensityZone,
                     zone1Ceiling: zone1Ceiling,
                     zone2Ceiling: zone2Ceiling,
-                    zone3Ceiling: zone3Ceiling,
-                    zone4Ceiling: zone4Ceiling
+                    zone4TempoCeiling: zone4TempoCeiling,
+                    zone5IntervalCeiling: zone5IntervalCeiling
                 )
                 return "HR: \(dynamicMax)"
             }()
@@ -330,5 +453,32 @@ public enum SessionHorizonCore {
         }
 
         return days
+    }
+
+    // MARK: - Frequency Reduction Helpers
+
+    private static func restWeekdays(
+        effectiveDays: Int,
+        longRunWeekday: Int
+    ) -> Set<Int> {
+        guard effectiveDays < 6 else { return [4] }
+
+        if effectiveDays == 5 {
+            let preLong = (longRunWeekday == 1) ? 7 : (longRunWeekday - 1)
+            return [4, preLong]
+        } else if effectiveDays == 4 {
+            if longRunWeekday == 1 {
+                return [2, 4, 7]
+            } else {
+                return [1, 4, 6]
+            }
+        } else {
+            // effectiveDays == 3 (4 rest days)
+            if longRunWeekday == 1 {
+                return [2, 4, 6, 7]
+            } else {
+                return [1, 3, 4, 6]
+            }
+        }
     }
 }

@@ -188,7 +188,7 @@ struct RunalystWatchApp: App {
                     targetBandUpperNormalized: 0.58,
                     biometricStatusToken: .vibrantGreen,
                     biometricStatusLabel: "Cadence Reset",
-                    activeBlockBadge: "CADENCE 158->162",
+                    activeBlockBadge: "CADENCE 158→162",
                     activeBlockRemainingFormatted: "2:45"
                 )
             case "SUMMARY_DEBRIEF":
@@ -233,6 +233,11 @@ struct RunalystWatchApp: App {
             }
             .environment(workoutManager)
             .environment(pacingViewModel)
+            #if DEBUG
+            .task {
+                await WindTunnelWatchDriver.shared.startIfNeeded()
+            }
+            #endif
         }
     }
 }
@@ -251,13 +256,17 @@ final class RunalystWatchAppDelegate: NSObject, WKApplicationDelegate {
             guard WorkoutManager.shared.sessionState != .running && WorkoutManager.shared.sessionState != .paused else { return }
             WorkoutManager.shared.isNavigatingToGauge = true
 
-            let resolved = WatchContextStore.shared.resolveSession()
+            WatchContextStore.shared.requestLatestContextIfNeeded()
+            let resolved = WatchContextStore.shared.resolveSession(
+                fallbackAge: WorkoutManager.shared.currentAthleteAge()
+            )
             let location: PacingLocation = (workoutConfiguration.locationType == .indoor || resolved.isIndoor) ? .indoor : .outdoor
+            let sessionIntent: PacingSessionIntent? = resolved.isPhoneSessionSynced ? resolved.intent : nil
             let targetPace = resolved.intent.targetPaceSecondsPerKm
 
             await WorkoutManager.shared.startWorkout(
                 location: location,
-                intent: nil,
+                sessionIntent: sessionIntent,
                 targetPaceSecondsPerKm: targetPace,
                 viewModel: PacingViewModel.shared
             )

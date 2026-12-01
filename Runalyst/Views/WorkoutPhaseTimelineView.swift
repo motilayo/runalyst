@@ -31,6 +31,12 @@ struct WorkoutPhaseTimelineView: View {
                             Text("Warm-up").font(.system(size: 9)).foregroundColor(.secondary)
                         }
                     }
+                    if phases.contains(where: { $0.kind == .rampUp }) {
+                        HStack(spacing: 3) {
+                            Circle().fill(WorkoutPhase.Kind.rampUp.color).frame(width: 6, height: 6)
+                            Text("Ramp Up").font(.system(size: 9)).foregroundColor(.secondary)
+                        }
+                    }
                     if phases.contains(where: { $0.kind == .work }) {
                         HStack(spacing: 3) {
                             Circle().fill(WorkoutPhase.Kind.work.color).frame(width: 6, height: 6)
@@ -131,6 +137,8 @@ struct WorkoutPhaseTimelineView: View {
         switch kind {
         case .work:
             return 38 // Tall spike
+        case .rampUp:
+            return 28 // Intermediate ramp step into effort spike
         case .warmup, .cooldown:
             return 22 // Mid-height block
         case .recovery:
@@ -146,6 +154,8 @@ struct WorkoutPhaseTimelineView: View {
         case .warmup:
             // Long block scaling with warm-up length (e.g. 1m -> 54pt, 5m -> 88pt)
             return min(95, max(54, 45 + sec * 0.15))
+        case .rampUp:
+            return min(44, max(24, 18 + sec * 0.60))
         case .cooldown:
             return min(80, max(46, 40 + sec * 0.15))
         case .steady:

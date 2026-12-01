@@ -66,6 +66,57 @@ struct IntervalSegmenterCoreTests {
         #expect(report.isIntermittentWorkout == false)
     }
 
+    @Test("31.5-min progression run with trailing 15s cooldown bucket passes quintile progression and classifies as Progression Run")
+    func progressionWithTrailingCooldownBucketPasses() {
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        var buckets: [TelemetryBucket] = []
+        let quintilePaces = [412.0, 386.0, 367.0, 351.0, 348.0]
+        let quintileCadences = [156.0, 159.0, 162.0, 165.0, 167.0]
+        let quintileHRs = [138.0, 146.0, 154.0, 162.0, 169.0]
+
+        var t = 0.0
+        // 5 quintiles x 25 buckets x 15s = 1875s (31.25 min)
+        for q in 0..<5 {
+            for _ in 0..<25 {
+                let pace = quintilePaces[q]
+                buckets.append(TelemetryBucket(
+                    timestamp: baseDate.addingTimeInterval(t),
+                    durationSeconds: 15.0,
+                    distanceMeters: (15.0 / pace) * 1000.0,
+                    paceSecondsPerKm: pace,
+                    cadenceSPM: quintileCadences[q],
+                    heartRateBPM: quintileHRs[q]
+                ))
+                t += 15.0
+            }
+        }
+
+        // Single trailing 15s cooldown / step-off bucket (total = 1890s = 31.5 min)
+        buckets.append(TelemetryBucket(
+            timestamp: baseDate.addingTimeInterval(t),
+            durationSeconds: 15.0,
+            distanceMeters: (15.0 / 472.0) * 1000.0,
+            paceSecondsPerKm: 472.0,
+            cadenceSPM: 134.0,
+            heartRateBPM: 155.0
+        ))
+
+        #expect(IntervalSegmenterCore.evaluateQuintileProgression(buckets: buckets) == true)
+
+        let paces = buckets.map(\.paceSecondsPerKm)
+        let cv = FramboiseCore.calculatePaceCV(bucketPaces: paces)
+        let slope = FramboiseCore.calculatePaceSlope(bucketPaces: paces)
+        let z4 = FramboiseCore.calculatePercentZone4(bucketHRs: buckets.map(\.heartRateBPM), maxHR: 190.0)
+        let classification = RunClassifierCore.classifyRun(
+            buckets: buckets,
+            cv: cv,
+            slope: slope,
+            zone4: z4,
+            durationMinutes: 31.5
+        )
+        #expect(classification == "Progression Run")
+    }
+
     @Test("Sub-20s phase debouncing merges momentary cadence flutter")
     func sub20sPhaseDebouncing() {
         var buckets: [TelemetryBucket] = []
@@ -157,5 +208,22 @@ struct IntervalSegmenterCoreTests {
         #expect(cycles.count >= 1)
         #expect(cycles.first?.isDominantPaceSurge == true)
         #expect(cycles.first?.isCorroborated == true)
+    }
+
+    @Test("PK=97 real timestamp preservation prevents internal trimmed gaps from compressing phase end offset left")
+    func testPK97RealTimestampPreservationThrough2434s() {
+        let fixture = GoldenTelemetryFixtures.treadmillPK97CombinedBuckets()
+        // Only active running buckets (trimmed cooldown/warmup/gaps removed) ending at 2434s (40:34)
+        let runningMain = fixture.mainRunBuckets.filter {
+            $0.timestamp.timeIntervalSince(fixture.workoutStartDate) < 2434.0 && $0.cadenceSPM >= 135.0
+        }
+        let phases = IntervalSegmenterCore.segmentPhases(
+            buckets: runningMain,
+            cadenceFloor: 150.0,
+            workoutStartDate: fixture.workoutStartDate
+        )
+        #expect(!phases.isEmpty)
+        let maxEnd = phases.map(\.endSeconds).max() ?? 0.0
+        #expect(abs(maxEnd - 2434.0) < 2.0)
     }
 }

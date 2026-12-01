@@ -69,6 +69,12 @@ public struct AthleteSynthesisContext: Sendable, Equatable {
     public let userHeightCm: Double
     public let now: Date
     public let calendar: Calendar
+    public var targetDate: Date?
+    public var targetDistanceKm: Double?
+    public var targetPaceSecPerKm: Double?
+    public var targetDaysPerWeek: Int?
+    public var preferredLongRunWeekday: Int?
+    public var subjectiveDistress: Bool
 
     public init(
         activeGoal: String = "Base Building",
@@ -76,7 +82,13 @@ public struct AthleteSynthesisContext: Sendable, Equatable {
         useMetric: Bool = true,
         userHeightCm: Double = 175.0,
         now: Date,
-        calendar: Calendar = Calendar(identifier: .gregorian)
+        calendar: Calendar = Calendar(identifier: .gregorian),
+        targetDate: Date? = nil,
+        targetDistanceKm: Double? = nil,
+        targetPaceSecPerKm: Double? = nil,
+        targetDaysPerWeek: Int? = nil,
+        preferredLongRunWeekday: Int? = nil,
+        subjectiveDistress: Bool = false
     ) {
         self.activeGoal = activeGoal
         self.experienceLevel = experienceLevel
@@ -84,10 +96,20 @@ public struct AthleteSynthesisContext: Sendable, Equatable {
         self.userHeightCm = userHeightCm
         self.now = now
         self.calendar = calendar
+        self.targetDate = targetDate
+        self.targetDistanceKm = targetDistanceKm
+        self.targetPaceSecPerKm = targetPaceSecPerKm
+        self.targetDaysPerWeek = targetDaysPerWeek
+        self.preferredLongRunWeekday = preferredLongRunWeekday
+        self.subjectiveDistress = subjectiveDistress
     }
 }
 
-// MARK: - Intensity Zones & Primer Drill Keys
+// MARK: - Training Phase & Intensity Zones
+
+public enum TrainingPhase: String, Sendable, Equatable, Codable {
+    case base, build, peak, taper, recovery
+}
 
 public enum SessionIntensityZone: String, Sendable, Equatable, Codable {
     case rest, zone1Flush, zone2Base, zone3Steady, zone4Tempo, zone5Interval
@@ -221,8 +243,8 @@ public struct WeightedBaselineStats: Sendable, Equatable {
     }
 }
 
-public enum TrajectoryVerdict: String, Sendable, Equatable {
-    case easeUp, onTrack, stepItUp
+public enum TrajectoryVerdict: String, Sendable, Equatable, Codable {
+    case easeUp, onTrack, stepItUp, insufficientData
 }
 
 public struct TrajectoryAssessment: Sendable, Equatable {
@@ -414,6 +436,23 @@ public enum SessionSynthesisCore {
         return (pace, cad)
     }
 
+    /// Shared safety gate ensuring Today and Horizon synthesis downgrade quality volume whenever
+    /// 30-day efficiency strain (`.easeUp`), deload/fatigue readiness, cardiac drift, or distress is active.
+    public static func shouldDowngradeForStrain(
+        readinessState: String,
+        trajectoryVerdict: TrajectoryVerdict,
+        hadCardiacDrift: Bool,
+        subjectiveDistress: Bool
+    ) -> Bool {
+        if subjectiveDistress || hadCardiacDrift || trajectoryVerdict == .easeUp {
+            return true
+        }
+        let lowerState = readinessState.lowercased()
+        return lowerState.contains("fatigue")
+            || lowerState.contains("deload")
+            || lowerState.contains("recovery")
+    }
+
     public static func evaluate30DayTrajectory(
         from runs: [SynthesisRunSample],
         now: Date,
@@ -452,7 +491,9 @@ public enum SessionSynthesisCore {
         let hrDelta = (rHR > 0 && oHR > 0) ? (rHR - oHR) : 0.0
 
         let verdict: TrajectoryVerdict
-        if (efDelta <= -0.02 && oEF.count >= 2) || (hrDelta >= 3.0 && oHR > 0) {
+        if recent.count < 2 || older.count < 2 {
+            verdict = .insufficientData
+        } else if (efDelta <= -0.02 && oEF.count >= 2) || (hrDelta >= 3.0 && oHR > 0) {
             verdict = .easeUp
         } else if efDelta > 0.02 || hrDelta < -2.0 || oscDelta < -0.2 || vrDelta < -0.3 {
             verdict = .onTrack
@@ -464,6 +505,70 @@ public enum SessionSynthesisCore {
             verdict: verdict, efDelta: efDelta, hrDelta: hrDelta, oscDelta: oscDelta,
             vrDelta: vrDelta, avgRecentEF: avgREF, avgRecentOsc: avgROsc, avgRecentVR: avgRVR
         )
+    }
+
+    public static func resolveTrainingPhase(
+        activeGoal: String,
+        targetDate: Date?,
+        now: Date,
+        runs: [SynthesisRunSample],
+        calendar: Calendar? = nil
+    ) -> TrainingPhase {
+        let lower = activeGoal.lowercased()
+        if lower.contains("recovery") || lower.contains("injury") {
+            return .recovery
+        }
+
+        let cal = calendar ?? Calendar(identifier: .gregorian)
+        let thirtyDaysAgo = cal.date(byAdding: .day, value: -30, to: now) ?? now.addingTimeInterval(-30 * 86400)
+        let validRuns = runs
+            .filter { $0.date >= thirtyDaysAgo && $0.date <= now }
+            .sorted { $0.date > $1.date }
+
+        let hasLayoff: Bool
+        if let latest = validRuns.first {
+            let startOfNow = cal.startOfDay(for: now)
+            let startOfLatest = cal.startOfDay(for: latest.date)
+            let daysSinceLatest = cal.dateComponents([.day], from: startOfLatest, to: startOfNow).day ?? Int(now.timeIntervalSince(latest.date) / 86400)
+            if daysSinceLatest > 14 {
+                hasLayoff = true
+            } else if validRuns.count >= 2 {
+                var foundLayoff = false
+                for i in 0..<(validRuns.count - 1) {
+                    let startOfPrev = cal.startOfDay(for: validRuns[i + 1].date)
+                    let startOfNext = cal.startOfDay(for: validRuns[i].date)
+                    let gap = cal.dateComponents([.day], from: startOfPrev, to: startOfNext).day ?? Int(validRuns[i].date.timeIntervalSince(validRuns[i + 1].date) / 86400)
+                    if gap > 14 {
+                        if (i + 1) < 6 {
+                            foundLayoff = true
+                            break
+                        }
+                    }
+                }
+                hasLayoff = foundLayoff
+            } else {
+                hasLayoff = true
+            }
+        } else {
+            hasLayoff = true
+        }
+
+        if let targetDate = targetDate {
+            let startOfNow = cal.startOfDay(for: now)
+            let startOfTarget = cal.startOfDay(for: targetDate)
+            let daysUntilTarget = cal.dateComponents([.day], from: startOfNow, to: startOfTarget).day ?? Int(targetDate.timeIntervalSince(now) / 86400)
+            if daysUntilTarget >= 0 && daysUntilTarget <= 14 {
+                return .taper
+            } else if daysUntilTarget >= 15 && daysUntilTarget <= 35 {
+                return .peak
+            } else if daysUntilTarget > 35 {
+                return (validRuns.count >= 6 && !hasLayoff) ? .build : .base
+            } else {
+                return (validRuns.count >= 6 && !hasLayoff) ? .build : .base
+            }
+        } else {
+            return (validRuns.count >= 6 && !hasLayoff) ? .build : .base
+        }
     }
 
     public static func aerobicDurationForExperience(_ level: String) -> (band: String, minutes: Int) {

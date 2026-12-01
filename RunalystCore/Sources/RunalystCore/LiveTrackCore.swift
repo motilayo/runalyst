@@ -70,12 +70,32 @@ public struct LiveTrackSnapshot: Sendable, Codable, Equatable {
     public let statusToken: PacingAccentToken
     /// Combined accessibility readout for VoiceOver.
     public let accessibilitySummary: String
+    /// Whether the ghost target pacer marker should be drawn on the 400m track.
+    public let isGhostVisible: Bool
+    /// Primary label rendered at the center of the stadium oval HUD.
+    public let centerPrimaryLabel: String?
+    /// Secondary uppercase eyebrow label rendered above `centerPrimaryLabel`.
+    public let centerSecondaryLabel: String?
+    /// Optional accent token styling the center oval HUD.
+    public let centerAccentToken: PacingAccentToken?
 
     public init(
-        lapNumber: Int, lapDistanceMeters: Int, lapProgress: Double,
-        ghostProgress: Double?, ghostDeltaMeters: Int?, ghostDeltaLabel: String,
-        lapHeaderLabel: String, totalDistanceFormatted: String, lapElapsedFormatted: String,
-        runnerStrideHz: Double, statusToken: PacingAccentToken, accessibilitySummary: String
+        lapNumber: Int,
+        lapDistanceMeters: Int,
+        lapProgress: Double,
+        ghostProgress: Double?,
+        ghostDeltaMeters: Int?,
+        ghostDeltaLabel: String,
+        lapHeaderLabel: String,
+        totalDistanceFormatted: String,
+        lapElapsedFormatted: String,
+        runnerStrideHz: Double,
+        statusToken: PacingAccentToken,
+        accessibilitySummary: String,
+        isGhostVisible: Bool? = nil,
+        centerPrimaryLabel: String? = nil,
+        centerSecondaryLabel: String? = nil,
+        centerAccentToken: PacingAccentToken? = nil
     ) {
         self.lapNumber = lapNumber
         self.lapDistanceMeters = lapDistanceMeters
@@ -89,6 +109,71 @@ public struct LiveTrackSnapshot: Sendable, Codable, Equatable {
         self.runnerStrideHz = runnerStrideHz
         self.statusToken = statusToken
         self.accessibilitySummary = accessibilitySummary
+        self.isGhostVisible = isGhostVisible ?? (ghostProgress != nil)
+        self.centerPrimaryLabel = centerPrimaryLabel
+        self.centerSecondaryLabel = centerSecondaryLabel
+        self.centerAccentToken = centerAccentToken
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case lapNumber
+        case lapDistanceMeters
+        case lapProgress
+        case ghostProgress
+        case ghostDeltaMeters
+        case ghostDeltaLabel
+        case lapHeaderLabel
+        case totalDistanceFormatted
+        case lapElapsedFormatted
+        case runnerStrideHz
+        case statusToken
+        case accessibilitySummary
+        case isGhostVisible
+        case centerPrimaryLabel
+        case centerSecondaryLabel
+        case centerAccentToken
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.lapNumber = try container.decode(Int.self, forKey: .lapNumber)
+        self.lapDistanceMeters = try container.decode(Int.self, forKey: .lapDistanceMeters)
+        self.lapProgress = try container.decode(Double.self, forKey: .lapProgress)
+        let decodedGhostProgress = try container.decodeIfPresent(Double.self, forKey: .ghostProgress)
+        self.ghostProgress = decodedGhostProgress
+        self.ghostDeltaMeters = try container.decodeIfPresent(Int.self, forKey: .ghostDeltaMeters)
+        self.ghostDeltaLabel = try container.decode(String.self, forKey: .ghostDeltaLabel)
+        self.lapHeaderLabel = try container.decode(String.self, forKey: .lapHeaderLabel)
+        self.totalDistanceFormatted = try container.decode(String.self, forKey: .totalDistanceFormatted)
+        self.lapElapsedFormatted = try container.decode(String.self, forKey: .lapElapsedFormatted)
+        self.runnerStrideHz = try container.decode(Double.self, forKey: .runnerStrideHz)
+        self.statusToken = try container.decode(PacingAccentToken.self, forKey: .statusToken)
+        self.accessibilitySummary = try container.decode(String.self, forKey: .accessibilitySummary)
+        self.isGhostVisible = try container.decodeIfPresent(Bool.self, forKey: .isGhostVisible)
+            ?? (decodedGhostProgress != nil)
+        self.centerPrimaryLabel = try container.decodeIfPresent(String.self, forKey: .centerPrimaryLabel)
+        self.centerSecondaryLabel = try container.decodeIfPresent(String.self, forKey: .centerSecondaryLabel)
+        self.centerAccentToken = try container.decodeIfPresent(PacingAccentToken.self, forKey: .centerAccentToken)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(lapNumber, forKey: .lapNumber)
+        try container.encode(lapDistanceMeters, forKey: .lapDistanceMeters)
+        try container.encode(lapProgress, forKey: .lapProgress)
+        try container.encodeIfPresent(ghostProgress, forKey: .ghostProgress)
+        try container.encodeIfPresent(ghostDeltaMeters, forKey: .ghostDeltaMeters)
+        try container.encode(ghostDeltaLabel, forKey: .ghostDeltaLabel)
+        try container.encode(lapHeaderLabel, forKey: .lapHeaderLabel)
+        try container.encode(totalDistanceFormatted, forKey: .totalDistanceFormatted)
+        try container.encode(lapElapsedFormatted, forKey: .lapElapsedFormatted)
+        try container.encode(runnerStrideHz, forKey: .runnerStrideHz)
+        try container.encode(statusToken, forKey: .statusToken)
+        try container.encode(accessibilitySummary, forKey: .accessibilitySummary)
+        try container.encode(isGhostVisible, forKey: .isGhostVisible)
+        try container.encodeIfPresent(centerPrimaryLabel, forKey: .centerPrimaryLabel)
+        try container.encodeIfPresent(centerSecondaryLabel, forKey: .centerSecondaryLabel)
+        try container.encodeIfPresent(centerAccentToken, forKey: .centerAccentToken)
     }
 }
 
@@ -131,8 +216,10 @@ public struct LiveTrajectorySummary: Sendable, Codable, Equatable {
     public let windowLabel: String
 
     public init(
-        points: [LiveTrajectoryPoint], corridorLowerY: Double,
-        corridorUpperY: Double, recentLapSplits: [TrackLapSplit],
+        points: [LiveTrajectoryPoint],
+        corridorLowerY: Double,
+        corridorUpperY: Double,
+        recentLapSplits: [TrackLapSplit],
         windowLabel: String = "Last 8 min"
     ) {
         self.points = points
@@ -225,22 +312,34 @@ public enum LiveTrackCalculator {
 
     /// Evaluates ghost target pacer progress, meter lead/lag, and descriptive status label.
     public static func ghostKinematics(
-        totalDistanceMeters: Double, elapsedSeconds: Int,
-        targetPaceSecondsPerKm: Int?, isCalibrating: Bool
+        totalDistanceMeters: Double,
+        elapsedSeconds: Int,
+        targetPaceSecondsPerKm: Int?,
+        isCalibrating: Bool,
+        isIndoor: Bool = false,
+        ghostElapsedSeconds: Int? = nil,
+        ghostDistanceMeters: Double? = nil
     ) -> (ghostProgress: Double?, ghostDeltaMeters: Int?, ghostDeltaLabel: String) {
+        if isIndoor {
+            return (ghostProgress: nil, ghostDeltaMeters: nil, ghostDeltaLabel: "")
+        }
         if isCalibrating {
             return (ghostProgress: nil, ghostDeltaMeters: nil, ghostDeltaLabel: "Calibrating")
         }
         guard let targetPace = targetPaceSecondsPerKm, targetPace > 0 else {
             return (ghostProgress: nil, ghostDeltaMeters: nil, ghostDeltaLabel: "--")
         }
+        let effectiveElapsed = max(0, ghostElapsedSeconds ?? elapsedSeconds)
+        let effectiveDistance = ghostDistanceMeters ?? totalDistanceMeters
         let targetPacePerMeter = Double(targetPace) / 1000.0
-        let ghostTotalDist = Double(elapsedSeconds) / targetPacePerMeter
-        let remainder = ghostTotalDist.truncatingRemainder(dividingBy: 400.0)
+        let ghostSegmentDist = Double(effectiveElapsed) / targetPacePerMeter
+        let segmentStartOffset = max(0.0, totalDistanceMeters - effectiveDistance)
+        let ghostTrackDist = segmentStartOffset + ghostSegmentDist
+        let remainder = ghostTrackDist.truncatingRemainder(dividingBy: 400.0)
         let normalizedRemainder = remainder < 0.0 ? remainder + 400.0 : remainder
         let progress = min(0.9999, max(0.0, normalizedRemainder / 400.0))
 
-        let delta = Int((totalDistanceMeters - ghostTotalDist).rounded())
+        let delta = Int((effectiveDistance - ghostSegmentDist).rounded())
         let label: String
         if delta > 0 {
             label = "+\(delta)m ahead"
@@ -252,9 +351,9 @@ public enum LiveTrackCalculator {
         return (ghostProgress: progress, ghostDeltaMeters: delta, ghostDeltaLabel: label)
     }
 
-    /// Calculates avatar animation stride frequency in Hz clamped to [1.5, 4.0], or 0.0 when paused.
-    public static func strideFrequencyHz(cadenceSPM: Int?, isPaused: Bool) -> Double {
-        guard !isPaused, let cadence = cadenceSPM, cadence > 0 else {
+    /// Calculates avatar animation stride frequency in Hz clamped to [1.5, 4.0], or 0.0 when paused or completed.
+    public static func strideFrequencyHz(cadenceSPM: Int?, isPaused: Bool, isCompleted: Bool = false) -> Double {
+        guard !isPaused, !isCompleted, let cadence = cadenceSPM, cadence > 0 else {
             return 0.0
         }
         let rawHz = Double(cadence) / 60.0
@@ -281,16 +380,25 @@ public enum LiveTrackCalculator {
         return String(format: "%d:%02d", mins, remSecs)
     }
 
+    // swiftlint:disable function_parameter_count
     /// Formats combined accessibility string for VoiceOver.
     public static func buildAccessibilitySummary(
-        lapHeaderLabel: String, totalDistanceFormatted: String,
-        lapElapsedFormatted: String, ghostDeltaLabel: String, isPaused: Bool
+        lapHeaderLabel: String,
+        totalDistanceFormatted: String,
+        lapElapsedFormatted: String,
+        ghostDeltaLabel: String,
+        isPaused: Bool,
+        isCompleted: Bool = false,
+        isGhostVisible: Bool = true
     ) -> String {
+        if isCompleted {
+            return "Completed. \(lapHeaderLabel), \(totalDistanceFormatted) total."
+        }
         if isPaused {
             return "Paused. \(lapHeaderLabel), \(totalDistanceFormatted) total."
         }
         var parts = ["\(lapHeaderLabel)", "\(totalDistanceFormatted) total", "lap time \(lapElapsedFormatted)"]
-        if !ghostDeltaLabel.isEmpty && ghostDeltaLabel != "--" {
+        if (isGhostVisible || ghostDeltaLabel == "Calibrating") && !ghostDeltaLabel.isEmpty && ghostDeltaLabel != "--" {
             parts.append(ghostDeltaLabel)
         }
         return parts.joined(separator: ", ") + "."
@@ -298,35 +406,94 @@ public enum LiveTrackCalculator {
 
     /// Assembles a complete LiveTrackSnapshot from pure telemetry inputs.
     public static func calculateSnapshot(
-        totalDistanceMeters: Double, elapsedSeconds: Int, lapElapsedSeconds: Int,
-        cadenceSPM: Int?, targetPaceSecondsPerKm: Int?, isCalibrating: Bool,
-        isPaused: Bool, statusToken: PacingAccentToken, useMetricSystem: Bool
+        totalDistanceMeters: Double,
+        elapsedSeconds: Int,
+        lapElapsedSeconds: Int,
+        cadenceSPM: Int?,
+        targetPaceSecondsPerKm: Int?,
+        isCalibrating: Bool,
+        isPaused: Bool,
+        isCompleted: Bool = false,
+        statusToken: PacingAccentToken,
+        useMetricSystem: Bool,
+        isIndoor: Bool = false,
+        ghostElapsedSeconds: Int? = nil,
+        ghostDistanceMeters: Double? = nil,
+        activeStepLabel: String? = nil,
+        activeStepRemainingFormatted: String? = nil,
+        activeTargetCadenceSPM: Int? = nil,
+        indoorAnchorLabel: String? = nil,
+        elapsedFormatted: String? = nil
     ) -> LiveTrackSnapshot {
         let (lapNum, lapDist, lapProg) = lapKinematics(totalDistanceMeters: totalDistanceMeters)
         let (ghostProg, ghostDelta, ghostLabel) = ghostKinematics(
             totalDistanceMeters: totalDistanceMeters,
             elapsedSeconds: elapsedSeconds,
             targetPaceSecondsPerKm: targetPaceSecondsPerKm,
-            isCalibrating: isCalibrating
+            isCalibrating: isCalibrating,
+            isIndoor: isIndoor,
+            ghostElapsedSeconds: ghostElapsedSeconds,
+            ghostDistanceMeters: ghostDistanceMeters
         )
-        let strideHz = strideFrequencyHz(cadenceSPM: cadenceSPM, isPaused: isPaused)
+        let ghostVisible = !isIndoor && (ghostProg != nil)
+        let strideHz = strideFrequencyHz(cadenceSPM: cadenceSPM, isPaused: isPaused, isCompleted: isCompleted)
         let distFormatted = formatTotalDistance(meters: totalDistanceMeters, useMetricSystem: useMetricSystem)
         let lapElapsedFormatted = formatDuration(seconds: lapElapsedSeconds)
         let headerLabel = "Lap \(lapNum) • \(lapDist)/400m"
         let summary = buildAccessibilitySummary(
-            lapHeaderLabel: headerLabel, totalDistanceFormatted: distFormatted,
-            lapElapsedFormatted: lapElapsedFormatted, ghostDeltaLabel: ghostLabel,
-            isPaused: isPaused
+            lapHeaderLabel: headerLabel,
+            totalDistanceFormatted: distFormatted,
+            lapElapsedFormatted: lapElapsedFormatted,
+            ghostDeltaLabel: ghostLabel,
+            isPaused: isPaused,
+            isCompleted: isCompleted,
+            isGhostVisible: ghostVisible
         )
 
+        let (centerPrimary, centerSecondary, centerAccent): (String?, String?, PacingAccentToken?) = {
+            if let step = activeStepLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !step.isEmpty,
+               let stepRem = activeStepRemainingFormatted?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !stepRem.isEmpty {
+                let token: PacingAccentToken = (activeTargetCadenceSPM ?? 0) > 0 ? .vibrantGreen : statusToken
+                return (stepRem, step.uppercased(), token)
+            }
+            if ghostVisible, let delta = ghostDelta {
+                let primary: String
+                if abs(delta) <= 5 {
+                    primary = "ON PACE"
+                } else if delta > 0 {
+                    primary = "+\(delta)m"
+                } else {
+                    primary = "\(delta)m"
+                }
+                return (primary, "PACER", statusToken)
+            }
+            let primary = elapsedFormatted ?? lapElapsedFormatted
+            let accent: PacingAccentToken = isCalibrating ? .calibratingBlue : statusToken
+            return (primary, indoorAnchorLabel, accent)
+        }()
+
         return LiveTrackSnapshot(
-            lapNumber: lapNum, lapDistanceMeters: lapDist, lapProgress: lapProg,
-            ghostProgress: ghostProg, ghostDeltaMeters: ghostDelta, ghostDeltaLabel: ghostLabel,
-            lapHeaderLabel: headerLabel, totalDistanceFormatted: distFormatted,
-            lapElapsedFormatted: lapElapsedFormatted, runnerStrideHz: strideHz,
-            statusToken: statusToken, accessibilitySummary: summary
+            lapNumber: lapNum,
+            lapDistanceMeters: lapDist,
+            lapProgress: lapProg,
+            ghostProgress: ghostProg,
+            ghostDeltaMeters: ghostDelta,
+            ghostDeltaLabel: ghostLabel,
+            lapHeaderLabel: headerLabel,
+            totalDistanceFormatted: distFormatted,
+            lapElapsedFormatted: lapElapsedFormatted,
+            runnerStrideHz: strideHz,
+            statusToken: statusToken,
+            accessibilitySummary: summary,
+            isGhostVisible: ghostVisible,
+            centerPrimaryLabel: centerPrimary,
+            centerSecondaryLabel: centerSecondary,
+            centerAccentToken: centerAccent
         )
     }
+    // swiftlint:enable function_parameter_count
 }
 
 // MARK: - LiveTrackAccumulator
@@ -343,8 +510,11 @@ public struct LiveTrackAccumulator: Sendable, Equatable {
         public let cadenceSPM: Int?
 
         public init(
-            elapsedSeconds: Int, distanceMeters: Double,
-            paceSecondsPerKm: Int?, heartRateBPM: Int?, cadenceSPM: Int?
+            elapsedSeconds: Int,
+            distanceMeters: Double,
+            paceSecondsPerKm: Int?,
+            heartRateBPM: Int?,
+            cadenceSPM: Int?
         ) {
             self.elapsedSeconds = elapsedSeconds
             self.distanceMeters = distanceMeters
@@ -354,10 +524,10 @@ public struct LiveTrackAccumulator: Sendable, Equatable {
         }
     }
 
-    private(set) public var rawSamples: [RawSample]
-    private(set) public var completedLapSplits: [TrackLapSplit]
-    private(set) public var lastRecordedDistanceMeters: Double
-    private(set) public var currentLapStartElapsedSeconds: Int
+    public private(set) var rawSamples: [RawSample]
+    public private(set) var completedLapSplits: [TrackLapSplit]
+    public private(set) var lastRecordedDistanceMeters: Double
+    public private(set) var currentLapStartElapsedSeconds: Int
 
     public init(
         rawSamples: [RawSample] = [],
@@ -371,10 +541,14 @@ public struct LiveTrackAccumulator: Sendable, Equatable {
         self.currentLapStartElapsedSeconds = currentLapStartElapsedSeconds
     }
 
+    // swiftlint:disable function_parameter_count
     /// Records a new telemetry sample, prunes samples older than 480 seconds, and tracks 400m lap splits.
     public mutating func recordSample(
-        elapsedSeconds: Int, distanceMeters: Double,
-        paceSecondsPerKm: Int?, heartRateBPM: Int?, cadenceSPM: Int?,
+        elapsedSeconds: Int,
+        distanceMeters: Double,
+        paceSecondsPerKm: Int?,
+        heartRateBPM: Int?,
+        cadenceSPM: Int?,
         targetPaceSecondsPerKm: Int? = nil
     ) {
         let cutoff = elapsedSeconds - 480
@@ -421,9 +595,23 @@ public struct LiveTrackAccumulator: Sendable, Equatable {
 
     /// Produces a LiveTrackSnapshot reflecting current telemetry and accumulator state.
     public func makeTrackSnapshot(
-        totalDistanceMeters: Double, elapsedSeconds: Int, cadenceSPM: Int?,
-        targetPaceSecondsPerKm: Int?, isCalibrating: Bool, isPaused: Bool,
-        statusToken: PacingAccentToken, useMetricSystem: Bool
+        totalDistanceMeters: Double,
+        elapsedSeconds: Int,
+        cadenceSPM: Int?,
+        targetPaceSecondsPerKm: Int?,
+        isCalibrating: Bool,
+        isPaused: Bool,
+        isCompleted: Bool = false,
+        statusToken: PacingAccentToken,
+        useMetricSystem: Bool,
+        isIndoor: Bool = false,
+        ghostElapsedSeconds: Int? = nil,
+        ghostDistanceMeters: Double? = nil,
+        activeStepLabel: String? = nil,
+        activeStepRemainingFormatted: String? = nil,
+        activeTargetCadenceSPM: Int? = nil,
+        indoorAnchorLabel: String? = nil,
+        elapsedFormatted: String? = nil
     ) -> LiveTrackSnapshot {
         let lapElapsed = max(0, elapsedSeconds - currentLapStartElapsedSeconds)
         return LiveTrackCalculator.calculateSnapshot(
@@ -434,10 +622,20 @@ public struct LiveTrackAccumulator: Sendable, Equatable {
             targetPaceSecondsPerKm: targetPaceSecondsPerKm,
             isCalibrating: isCalibrating,
             isPaused: isPaused,
+            isCompleted: isCompleted,
             statusToken: statusToken,
-            useMetricSystem: useMetricSystem
+            useMetricSystem: useMetricSystem,
+            isIndoor: isIndoor,
+            ghostElapsedSeconds: ghostElapsedSeconds,
+            ghostDistanceMeters: ghostDistanceMeters,
+            activeStepLabel: activeStepLabel,
+            activeStepRemainingFormatted: activeStepRemainingFormatted,
+            activeTargetCadenceSPM: activeTargetCadenceSPM,
+            indoorAnchorLabel: indoorAnchorLabel,
+            elapsedFormatted: elapsedFormatted
         )
     }
+    // swiftlint:enable function_parameter_count
 
     /// Emits a downsampled LiveTrajectorySummary over the rolling 480-second window.
     public func makeTrajectorySummary(targetPaceSecondsPerKm: Int?) -> LiveTrajectorySummary {

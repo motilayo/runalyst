@@ -3,6 +3,16 @@ import XCTest
 
 final class DrillReadoutTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "preferredWorkoutIsIndoor")
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "preferredWorkoutIsIndoor")
+        super.tearDown()
+    }
+
     func testPostureCheckReadoutFormat() {
         let readout = DrillReadout.readout(for: .tempoSurges)
 
@@ -369,5 +379,106 @@ final class DrillReadoutTests: XCTestCase {
             cadTakeaway?.detail.contains("safely above") ?? false,
             "Must not say 'safely above' when cad == floor"
         )
+    }
+
+    func testWorkoutPhaseTimelineGeneration() {
+        // Strides 15 min: Warmup (5m) + 6 x (20s work + 60s walk) + Cooldown (2m)
+        let stridesDrill = PreRunDrill(id: .strides, duration: .fifteenMinutes)
+        let stridesPhases = stridesDrill.generatePhases()
+
+        XCTAssertFalse(stridesPhases.isEmpty)
+        XCTAssertEqual(stridesPhases.first?.kind, .warmup)
+        XCTAssertEqual(stridesPhases.first?.durationSeconds, 300)
+        XCTAssertEqual(stridesPhases.first?.formattedDuration, "5m")
+
+        let workPhases = stridesPhases.filter { $0.kind == .work }
+        let recPhases = stridesPhases.filter {
+            if case .recovery = $0.kind { return true }
+            return false
+        }
+        XCTAssertEqual(workPhases.count, 6)
+        XCTAssertEqual(recPhases.count, 6)
+        XCTAssertEqual(workPhases.first?.durationSeconds, 20)
+        XCTAssertEqual(recPhases.first?.durationSeconds, 60)
+        XCTAssertEqual(recPhases.first?.name, "Walk")
+
+        XCTAssertEqual(stridesPhases.last?.kind, .cooldown)
+        XCTAssertEqual(stridesPhases.last?.durationSeconds, 120)
+
+        // All drill cases across durations generate non-empty phases
+        for drillId in PreRunDrillId.allCases {
+            for duration in DrillDuration.allCases {
+                let drill = PreRunDrill(id: drillId, duration: duration)
+                let phases = drill.generatePhases()
+                XCTAssertFalse(phases.isEmpty, "Phases should not be empty for \(drillId) at \(duration)")
+                XCTAssertTrue(phases.allSatisfy { $0.durationSeconds > 0 })
+            }
+        }
+    }
+
+    // MARK: - Upcoming Schedule Card Scannability & Parsing Tests
+
+    @MainActor
+    func testUpcomingScheduleCardView_ParseSessionSchedule() {
+        let p1 = UpcomingScheduleCardView.parseSessionSchedule("Aerobic Consistency Run (8 km)")
+        XCTAssertEqual(p1.name, "Aerobic Consistency Run")
+        XCTAssertEqual(p1.detail, "8 km")
+
+        let p2 = UpcomingScheduleCardView.parseSessionSchedule("Zone 2 Steady (45m)")
+        XCTAssertEqual(p2.name, "Zone 2 Steady")
+        XCTAssertEqual(p2.detail, "45m")
+
+        let p3 = UpcomingScheduleCardView.parseSessionSchedule("6 km Easy Aerobic Run")
+        XCTAssertEqual(p3.name, "Easy Aerobic Run")
+        XCTAssertEqual(p3.detail, "6 km")
+
+        let p4 = UpcomingScheduleCardView.parseSessionSchedule("Long Run 14 km")
+        XCTAssertEqual(p4.name, "Long Run")
+        XCTAssertEqual(p4.detail, "14 km")
+
+        let p5 = UpcomingScheduleCardView.parseSessionSchedule("Long Run 8.5 mi")
+        XCTAssertEqual(p5.name, "Long Run")
+        XCTAssertEqual(p5.detail, "8.5 mi")
+
+        let p6 = UpcomingScheduleCardView.parseSessionSchedule("Tempo Surges • 30m")
+        XCTAssertEqual(p6.name, "Tempo Surges")
+        XCTAssertEqual(p6.detail, "30m")
+
+        let p7 = UpcomingScheduleCardView.parseSessionSchedule("Rest Day")
+        XCTAssertEqual(p7.name, "Rest Day")
+        XCTAssertNil(p7.detail)
+    }
+
+    @MainActor
+    func testUpcomingScheduleCardView_ScheduleCategoryScannability() {
+        let restDay = MicrocycleDay(id: "1", dayLabel: "Wed", sessionTitle: "Rest Day", iconName: "bed.double.fill", isRestDay: true)
+        XCTAssertEqual(UpcomingScheduleCardView.ScheduleCategory.category(for: restDay), .rest)
+
+        let longDay = MicrocycleDay(id: "2", dayLabel: "Thu", sessionTitle: "Long Run 14 km", iconName: "figure.run", isRestDay: false)
+        XCTAssertEqual(UpcomingScheduleCardView.ScheduleCategory.category(for: longDay), .longRun)
+
+        let speedDay = MicrocycleDay(id: "3", dayLabel: "Tue", sessionTitle: "Tempo Surges (30m)", iconName: "bolt.fill", isRestDay: false)
+        XCTAssertEqual(UpcomingScheduleCardView.ScheduleCategory.category(for: speedDay), .speedTempo)
+
+        let easyDay = MicrocycleDay(id: "4", dayLabel: "Sun", sessionTitle: "Aerobic Consistency Run (8 km)", iconName: "leaf.fill", isRestDay: false)
+        XCTAssertEqual(UpcomingScheduleCardView.ScheduleCategory.category(for: easyDay), .easyRecovery)
+
+        let steadyDay = MicrocycleDay(id: "5", dayLabel: "Mon", sessionTitle: "Zone 2 Steady (45m)", iconName: "figure.run", isRestDay: false)
+        XCTAssertEqual(UpcomingScheduleCardView.ScheduleCategory.category(for: steadyDay), .steadyAerobic)
+    }
+
+    func testDrillReadoutIndoorLocationSwitchesPhasesAndBreakdownToRampAndEasyJog() {
+        let outdoor = DrillReadout.readout(for: .strides, isIndoor: false)
+        XCTAssertFalse(outdoor.phases.contains(where: { $0.kind == .rampUp }))
+        XCTAssertTrue(outdoor.phases.contains(where: { $0.name == "Walk" }))
+
+        let indoor = outdoor.updatingLocation(isIndoor: true)
+        let rampPhases = indoor.phases.filter { $0.kind == .rampUp }
+        XCTAssertEqual(rampPhases.count, 6)
+        XCTAssertEqual(rampPhases.first?.name, "Ramp Up")
+        XCTAssertEqual(rampPhases.first?.durationSeconds, 10)
+        XCTAssertTrue(indoor.phases.contains(where: { $0.name == "Easy Jog Recovery" }))
+        XCTAssertTrue(indoor.breakdown.contains("belt ramp"))
+        XCTAssertTrue(indoor.breakdown.contains("easy jog recovery"))
     }
 }

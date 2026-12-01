@@ -97,9 +97,17 @@ actor FramboiseEngine {
     }
 
     /// Segments continuous buckets into Work, Recovery, Steady, or Walking windows.
-    func generatePhaseSegments(from buckets: [BucketData], cadenceFloor: Double = 150.0) -> [PhaseSegment] {
+    func generatePhaseSegments(
+        from buckets: [BucketData],
+        cadenceFloor: Double = 150.0,
+        workoutStartDate: Date? = nil
+    ) -> [PhaseSegment] {
         let telemetry = buckets.map { $0.toTelemetryBucket() }
-        let segments = IntervalSegmenterCore.segmentPhases(buckets: telemetry, cadenceFloor: cadenceFloor)
+        let segments = IntervalSegmenterCore.segmentPhases(
+            buckets: telemetry,
+            cadenceFloor: cadenceFloor,
+            workoutStartDate: workoutStartDate
+        )
         return segments.map(PhaseSegment.init(from:))
     }
 

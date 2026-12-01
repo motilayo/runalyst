@@ -1,15 +1,11 @@
 import Foundation
-import SwiftUI
-@preconcurrency import WorkoutKit
-import HealthKit
-
 #if canImport(WorkoutKit)
-@available(iOS 17.0, macCatalyst 18.0, macOS 15.0, watchOS 10.0, *)
-extension WorkoutScheduler.AuthorizationState: @retroactive @unchecked Sendable {}
+@preconcurrency import WorkoutKit
 #endif
+import HealthKit
+import RunalystCore
 
-/// The bridge between Runalyst's CoreML/AI outputs and Apple's WorkoutKit.
-/// Translates `DrillPrescriptionDTO` into a native `WorkoutPlan`.
+/// Bridges Runalyst's drill intents, HealthKit drill metadata matching, and manual drill linking.
 @available(iOS 17.0, *)
 @MainActor
 final class WorkoutBridge {
@@ -103,10 +99,105 @@ final class WorkoutBridge {
         return false
     }
 
+    struct PrimerSegmentMetadata: Sendable, Equatable {
+        let endOffsetSeconds: Double
+        let drillId: PreRunDrillId?
+        let rawDrillId: String?
+        let drillTitle: String?
+        let targetCadence: String?
+    }
+
+    struct MainRunSegmentMetadata: Sendable, Equatable {
+        let drillId: PreRunDrillId?
+        let segmentTitle: String?
+    }
+
+    nonisolated static func extractPrimerSegmentMetadata(from workout: HKWorkout) -> PrimerSegmentMetadata? {
+        guard let events = workout.workoutEvents else { return nil }
+        let primerEvents = events.filter { event in
+            guard event.type == .segment,
+                  let role = event.metadata?["RunalystSegmentRole"] as? String else {
+                return false
+            }
+            return role.trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(SegmentRole.primer.rawValue) == .orderedSame
+        }
+        guard let primerEvent = primerEvents.max(by: { $0.dateInterval.end < $1.dateInterval.end }) else {
+            return nil
+        }
+        let endOffset = primerEvent.dateInterval.end.timeIntervalSince(workout.startDate)
+        guard endOffset > 0 else { return nil }
+
+        let rawDrillId = (primerEvent.metadata?["RunalystDrillId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTitle = ((primerEvent.metadata?["RunalystDrillTitle"] as? String)
+            ?? (primerEvent.metadata?["RunalystSegmentTitle"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let resolvedDrillId: PreRunDrillId? = {
+            if let rawDrillId, !rawDrillId.isEmpty {
+                if let direct = PreRunDrillId(rawValue: rawDrillId) ?? PreRunDrillId.resolve(from: rawDrillId) {
+                    return direct
+                }
+            }
+            if let rawTitle, !rawTitle.isEmpty {
+                return PreRunDrillId.resolve(from: rawTitle)
+            }
+            return nil
+        }()
+
+        let targetCadence: String? = {
+            if let rawStr = primerEvent.metadata?["RunalystTargetCadence"] as? String {
+                let clean = PreRunDrill.normalizeCadenceTargetString(rawStr)
+                return clean.isEmpty ? nil : clean
+            }
+            if let num = primerEvent.metadata?["RunalystTargetCadence"] as? NSNumber {
+                return "\(num.intValue)"
+            }
+            return nil
+        }()
+
+        return PrimerSegmentMetadata(
+            endOffsetSeconds: endOffset,
+            drillId: resolvedDrillId,
+            rawDrillId: rawDrillId?.isEmpty == false ? rawDrillId : nil,
+            drillTitle: rawTitle?.isEmpty == false ? rawTitle : resolvedDrillId?.title,
+            targetCadence: targetCadence
+        )
+    }
+
+    nonisolated static func extractMainRunSegmentMetadata(from workout: HKWorkout) -> MainRunSegmentMetadata? {
+        guard let events = workout.workoutEvents else { return nil }
+        let mainEvents = events.filter { event in
+            guard event.type == .segment,
+                  let role = event.metadata?["RunalystSegmentRole"] as? String else {
+                return false
+            }
+            return role.trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(SegmentRole.mainRun.rawValue) == .orderedSame
+        }
+        guard let mainEvent = mainEvents.max(by: { $0.dateInterval.end < $1.dateInterval.end }) else {
+            return nil
+        }
+        let rawDrillId = (mainEvent.metadata?["RunalystDrillId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTitle = ((mainEvent.metadata?["RunalystSegmentTitle"] as? String)
+            ?? (mainEvent.metadata?["RunalystDrillTitle"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDrillId = rawDrillId.flatMap { PreRunDrillId(rawValue: $0) ?? PreRunDrillId.resolve(from: $0) }
+            ?? rawTitle.flatMap { PreRunDrillId.resolve(from: $0) }
+        return MainRunSegmentMetadata(
+            drillId: resolvedDrillId,
+            segmentTitle: rawTitle?.isEmpty == false ? rawTitle : nil
+        )
+    }
+
     nonisolated static func extractAllStrings(from dict: [String: Any]?) -> [String] {
         guard let dict = dict else { return [] }
         var result: [String] = []
-        for (_, val) in dict {
+        for (key, val) in dict {
+            // Do not let Runalyst segment role markers ("primer" / "mainRun") masquerade as "Form Primer"
+            if key == "RunalystSegmentRole" { continue }
             if let s = val as? String {
                 result.append(s)
             } else if let arr = val as? [String] {
@@ -173,6 +264,35 @@ final class WorkoutBridge {
         }
 
         let workoutDate = workout.startDate
+        let primerSegment = extractPrimerSegmentMetadata(from: workout)
+        let effectiveDuration = primerSegment?.endOffsetSeconds ?? durationSeconds
+        let effectiveBuckets: [BucketData] = {
+            guard let primerOffset = primerSegment?.endOffsetSeconds, !buckets.isEmpty else {
+                return buckets
+            }
+            let slicedCore = TelemetrySliceCore.sliceBuckets(
+                buckets.map { $0.toTelemetryBucket() },
+                startSeconds: 0.0,
+                endSeconds: primerOffset,
+                workoutStart: workoutDate
+            )
+            return slicedCore.map(BucketData.init(from:))
+        }()
+
+        // 0. Runalyst Unified Session Primer Segment Metadata (highest priority when RunalystDrillId is present)
+        if let primerSegment,
+           let drillId = primerSegment.drillId,
+           !drillId.isAerobicContinuous {
+            return ScheduledDrillIntent(
+                drillTitle: drillId.title,
+                preRunDrillId: drillId.rawValue,
+                scheduledDate: workoutDate,
+                durationMinutes: max(1, Int(round(primerSegment.endOffsetSeconds / 60.0))),
+                targetCadence: primerSegment.targetCadence
+                    ?? resolveTargetCadence(for: drillId, text: primerSegment.drillTitle, workoutDate: workoutDate)
+            )
+        }
+
         var allMetadataStrings: [String] = []
 
         // Extract metadata strings recursively from workout
@@ -183,9 +303,14 @@ final class WorkoutBridge {
             allMetadataStrings.append(contentsOf: extractAllStrings(from: activity.metadata))
         }
 
-        // Extract metadata strings from workout events
+        // Extract metadata strings from workout events (skip mainRun segment metadata when primer boundary is present)
         if let events = workout.workoutEvents {
             for event in events {
+                if let role = event.metadata?["RunalystSegmentRole"] as? String,
+                   role.trimmingCharacters(in: .whitespacesAndNewlines)
+                       .localizedCaseInsensitiveCompare(SegmentRole.mainRun.rawValue) == .orderedSame {
+                    continue
+                }
                 allMetadataStrings.append(contentsOf: extractAllStrings(from: event.metadata))
             }
         }
@@ -197,7 +322,7 @@ final class WorkoutBridge {
                     drillTitle: resolved.title,
                     preRunDrillId: resolved.rawValue,
                     scheduledDate: workoutDate,
-                    durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
+                    durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
                     targetCadence: resolveTargetCadence(for: resolved, text: text, workoutDate: workoutDate)
                 )
             }
@@ -210,7 +335,7 @@ final class WorkoutBridge {
                         drillTitle: candidate.title,
                         preRunDrillId: candidate.rawValue,
                         scheduledDate: workoutDate,
-                        durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
+                        durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
                         targetCadence: resolveTargetCadence(for: candidate, text: text, workoutDate: workoutDate)
                     )
                 }
@@ -224,7 +349,7 @@ final class WorkoutBridge {
                     drillTitle: resolved.title,
                     preRunDrillId: resolved.rawValue,
                     scheduledDate: workoutDate,
-                    durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
+                    durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
                     targetCadence: resolveTargetCadence(for: resolved, text: name, workoutDate: workoutDate)
                 )
             }
@@ -237,7 +362,7 @@ final class WorkoutBridge {
                         drillTitle: candidate.title,
                         preRunDrillId: candidate.rawValue,
                         scheduledDate: workoutDate,
-                        durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
+                        durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
                         targetCadence: resolveTargetCadence(for: candidate, text: name, workoutDate: workoutDate)
                     )
                 }
@@ -245,36 +370,65 @@ final class WorkoutBridge {
         }
 
         // 3. Structural Entities: HKWorkoutActivity & HKWorkoutEvent (Apple Watch intervals / laps)
-        // Only classify via structural/autonomous pattern recognition if the run is within pre-run drill duration bounds (<= 22 min)
+        // Only classify via structural/autonomous pattern recognition if the run (or primer segment) is within pre-run drill duration bounds (<= 22 min)
         let thirtyDayCadence = baselineCadence ?? 155
-        if durationSeconds <= 1320, workout.workoutActivities.count >= 4 {
+        let scopedActivities: [HKWorkoutActivity] = {
+            guard let primerOffset = primerSegment?.endOffsetSeconds else {
+                return workout.workoutActivities
+            }
+            return TelemetrySliceCore.slice(
+                workout.workoutActivities,
+                workoutStart: workoutDate,
+                startSeconds: 0.0,
+                endSeconds: primerOffset,
+                timestamp: \.startDate,
+                durationSeconds: \.duration
+            )
+        }()
+        if effectiveDuration <= 1320, scopedActivities.count >= 4 {
             if let activityMatch = DrillPatternRecognizer.recognizeFromActivities(
-                activities: workout.workoutActivities,
-                buckets: buckets,
+                activities: scopedActivities,
+                buckets: effectiveBuckets,
                 baselineCadence: thirtyDayCadence
             ) {
                 return ScheduledDrillIntent(
                     drillTitle: activityMatch.drillId.title,
                     preRunDrillId: activityMatch.drillId.rawValue,
                     scheduledDate: workoutDate,
-                    durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
-                    targetCadence: resolveTargetCadence(for: activityMatch.drillId, workoutDate: workoutDate)
+                    durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
+                    targetCadence: primerSegment?.targetCadence
+                        ?? resolveTargetCadence(for: activityMatch.drillId, workoutDate: workoutDate)
                 )
             }
         }
 
-        if durationSeconds <= 1320, let events = workout.workoutEvents, events.filter({ $0.type == .lap || $0.type == .segment }).count >= 4 {
+        let scopedEvents: [HKWorkoutEvent] = {
+            let rawEvents = (workout.workoutEvents ?? []).filter { $0.metadata?["RunalystSegmentRole"] == nil }
+            guard let primerOffset = primerSegment?.endOffsetSeconds else {
+                return rawEvents
+            }
+            return TelemetrySliceCore.slice(
+                rawEvents,
+                workoutStart: workoutDate,
+                startSeconds: 0.0,
+                endSeconds: primerOffset,
+                timestamp: { $0.dateInterval.start },
+                durationSeconds: { $0.dateInterval.duration }
+            )
+        }()
+        if effectiveDuration <= 1320, scopedEvents.filter({ $0.type == .lap || $0.type == .segment }).count >= 4 {
             if let eventMatch = DrillPatternRecognizer.recognizeFromEvents(
-                events: events,
-                buckets: buckets,
+                events: scopedEvents,
+                buckets: effectiveBuckets,
                 baselineCadence: thirtyDayCadence
             ) {
                 return ScheduledDrillIntent(
                     drillTitle: eventMatch.drillId.title,
                     preRunDrillId: eventMatch.drillId.rawValue,
                     scheduledDate: workoutDate,
-                    durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
-                    targetCadence: resolveTargetCadence(for: eventMatch.drillId, workoutDate: workoutDate)
+                    durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
+                    targetCadence: primerSegment?.targetCadence
+                        ?? resolveTargetCadence(for: eventMatch.drillId, workoutDate: workoutDate)
                 )
             }
         }
@@ -286,10 +440,10 @@ final class WorkoutBridge {
             guard timeDiff >= -3600 && timeDiff <= 48 * 3600 else { return false }
 
             let expectedDuration = Double(intent.durationMinutes * 60)
-            if durationSeconds > 0 {
+            if effectiveDuration > 0 {
                 let minAllowed = max(180.0, expectedDuration * 0.40)
                 let maxAllowed = max(expectedDuration * 2.5, expectedDuration + 1200.0)
-                guard durationSeconds >= minAllowed && durationSeconds <= maxAllowed else { return false }
+                guard effectiveDuration >= minAllowed && effectiveDuration <= maxAllowed else { return false }
             }
             return true
         }
@@ -300,21 +454,22 @@ final class WorkoutBridge {
         }
 
         // 5. Autonomous Biomechanical Pattern Recognition (from 15s BucketData)
-        if !buckets.isEmpty {
+        if !effectiveBuckets.isEmpty {
             if let patternMatch = DrillPatternRecognizer.recognizeDrill(
-                buckets: buckets,
+                buckets: effectiveBuckets,
                 baselineCadence: thirtyDayCadence,
-                workoutDuration: durationSeconds,
+                workoutDuration: effectiveDuration,
                 zone4Threshold: zone4Threshold,
                 zone2Threshold: zone2Threshold,
                 zone1Threshold: zone1Threshold
-            ), durationSeconds <= 1320 && !patternMatch.drillId.isAerobicContinuous {
+            ), effectiveDuration <= 1320 && !patternMatch.drillId.isAerobicContinuous {
                 return ScheduledDrillIntent(
                     drillTitle: patternMatch.drillId.title,
                     preRunDrillId: patternMatch.drillId.rawValue,
                     scheduledDate: workoutDate,
-                    durationMinutes: max(1, Int(round(durationSeconds / 60.0))),
-                    targetCadence: resolveTargetCadence(for: patternMatch.drillId, workoutDate: workoutDate)
+                    durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
+                    targetCadence: primerSegment?.targetCadence
+                        ?? resolveTargetCadence(for: patternMatch.drillId, workoutDate: workoutDate)
                 )
             }
         }
@@ -411,18 +566,8 @@ final class WorkoutBridge {
         return nil
     }
 
-    /// Translates a DTO into a scheduled WorkoutKit plan for Apple Watch.
-    func scheduleDrill(dto: DrillPrescriptionDTO) async throws {
-        let authState = await WorkoutScheduler.shared.authorizationState
-        if authState == .notDetermined {
-            let status = await WorkoutScheduler.shared.requestAuthorization()
-            guard status == .authorized else {
-                throw NSError(domain: "WorkoutBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "WorkoutKit authorization denied."])
-            }
-        } else if authState != .authorized {
-            throw NSError(domain: "WorkoutBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "WorkoutKit authorization denied."])
-        }
-
+    /// Records a drill launch intent locally for 48-hour post-workout recognition.
+    nonisolated static func recordDrillIntent(for dto: DrillPrescriptionDTO, scheduledDate: Date = Date()) {
         let preRunId = PreRunDrillId(rawValue: dto.preRunDrillId ?? "") ?? .strides
         let duration: DrillDuration = {
             if let raw = dto.durationMinutes {
@@ -444,22 +589,17 @@ final class WorkoutBridge {
             isIndoor: isIndoor,
             customDisplayName: customTitle
         )
-        let plan = drill.buildWorkoutPlan()
-
-        let now = Calendar.current.dateComponents([.calendar, .timeZone, .year, .month, .day, .hour, .minute], from: Date())
-        await WorkoutScheduler.shared.schedule(plan, at: now)
-
         let effectiveMinutes = max(1, Int(round(Double(drill.totalPhasesDurationSeconds) / 60.0)))
         let intent = ScheduledDrillIntent(
             drillTitle: drill.id.title,
             preRunDrillId: drill.id.rawValue,
-            scheduledDate: Date(),
+            scheduledDate: scheduledDate,
             durationMinutes: effectiveMinutes,
             targetCadence: drill.computedCadence ?? dto.targetCadence,
             matchedWorkoutID: nil,
             isIndoor: isIndoor
         )
-        Self.saveDrillIntent(intent)
+        saveDrillIntent(intent)
     }
 
     /// Links a drill to a run record without overriding its native classification
@@ -503,11 +643,17 @@ final class WorkoutBridge {
         // Purge any stale intent matching this workout and bind the new drill intent
         var intents = recentIntents()
         intents.removeAll { $0.matchedWorkoutID == runRecord.hkWorkoutID }
+        let effectiveDuration: TimeInterval = {
+            if let primerOffset = runRecord.primerSegmentEndOffsetSeconds, primerOffset > 0 {
+                return min(runRecord.duration, primerOffset)
+            }
+            return runRecord.duration
+        }()
         let newIntent = ScheduledDrillIntent(
             drillTitle: drillId.title,
             preRunDrillId: drillId.rawValue,
             scheduledDate: runRecord.date,
-            durationMinutes: max(1, Int(round(runRecord.duration / 60.0))),
+            durationMinutes: max(1, Int(round(effectiveDuration / 60.0))),
             matchedWorkoutID: runRecord.hkWorkoutID
         )
         intents.append(newIntent)
@@ -550,8 +696,10 @@ final class WorkoutBridge {
             }
         }
 
-        if let parentClass = PreRunDrillId.correspondingClassification(for: drillId.title),
-            runRecord.detectedTypeRaw != parentClass {
+        let isCombinedMainWorkout = (runRecord.primerSegmentEndOffsetSeconds ?? 0) > 0 && !runRecord.isPrimerWorkout
+        if !isCombinedMainWorkout,
+           let parentClass = PreRunDrillId.correspondingClassification(for: drillId.title),
+           runRecord.detectedTypeRaw != parentClass {
             runRecord.detectedTypeRaw = parentClass
         }
 
@@ -567,7 +715,10 @@ final class WorkoutBridge {
                     drillId: drillId,
                     baselineCadence: effectiveBaseline,
                     workoutDuration: runRecord.duration,
-                    oscDelta: oscDelta
+                    oscDelta: oscDelta,
+                    primerSegmentEndOffsetSeconds: runRecord.primerSegmentEndOffsetSeconds,
+                    workoutStartDate: workout.startDate,
+                    isIndoor: runRecord.isIndoor ?? runRecord.signature?.isIndoor ?? false
                 )
                 runRecord.framboiseTags.removeAll {
                     $0.hasPrefix("drillIntervals:") ||

@@ -482,4 +482,165 @@ struct LiveTrackCoreTests {
         #expect(LiveActivityDisplayMode.metrics.title == "Metrics")
         #expect(LiveActivityDisplayMode.chart.title == "Chart")
     }
+
+    // MARK: - 9. Indoor Ghost Suppression, Segment-Scoped Pacer & Center Oval HUD Tests
+
+    @Test("Indoor workouts suppress ghost pacer, preserve accessibility hygiene, and render Priority 3 HUD")
+    func testIndoorGhostSuppressionAndCenterHUD() {
+        let snapshot = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 1000.0,
+            elapsedSeconds: 360,
+            lapElapsedSeconds: 90,
+            cadenceSPM: 170,
+            targetPaceSecondsPerKm: 300,
+            isCalibrating: false,
+            isPaused: false,
+            statusToken: .vibrantGreen,
+            useMetricSystem: true,
+            isIndoor: true,
+            indoorAnchorLabel: "170 SPM",
+            elapsedFormatted: "6:00"
+        )
+
+        #expect(snapshot.ghostProgress == nil)
+        #expect(snapshot.ghostDeltaMeters == nil)
+        #expect(snapshot.isGhostVisible == false)
+        #expect(snapshot.centerPrimaryLabel == "6:00")
+        #expect(snapshot.centerSecondaryLabel == "170 SPM")
+        #expect(snapshot.centerAccentToken == .vibrantGreen)
+        #expect(!snapshot.accessibilitySummary.contains("behind"))
+        #expect(!snapshot.accessibilitySummary.contains("ahead"))
+    }
+
+    @Test("Segment-scoped ghost pacer starts aligned after primer and computes lead/lag accurately")
+    func testSegmentScopedGhostPacerAndPriority2HUD() throws {
+        // Primer covered 1100m (lapProgress = 0.75). Main run starts with segment elapsed = 0, distance = 0.
+        let segmentStart = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 1100.0,
+            elapsedSeconds: 420,
+            lapElapsedSeconds: 100,
+            cadenceSPM: 165,
+            targetPaceSecondsPerKm: 300,
+            isCalibrating: false,
+            isPaused: false,
+            statusToken: .electricBlue,
+            useMetricSystem: true,
+            isIndoor: false,
+            ghostElapsedSeconds: 0,
+            ghostDistanceMeters: 0.0
+        )
+        #expect(segmentStart.isGhostVisible == true)
+        #expect(segmentStart.ghostDeltaMeters == 0)
+        #expect(segmentStart.centerPrimaryLabel == "ON PACE")
+        #expect(segmentStart.centerSecondaryLabel == "PACER")
+        let startGhostProg = try #require(segmentStart.ghostProgress)
+        #expect(abs(startGhostProg - segmentStart.lapProgress) < 0.001)
+
+        // 30s into Main Run at 5:00/km (100m expected), runner ran 112m (+12m ahead, total 1212m)
+        let segmentLead = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 1212.0,
+            elapsedSeconds: 450,
+            lapElapsedSeconds: 4,
+            cadenceSPM: 168,
+            targetPaceSecondsPerKm: 300,
+            isCalibrating: false,
+            isPaused: false,
+            statusToken: .electricBlue,
+            useMetricSystem: true,
+            isIndoor: false,
+            ghostElapsedSeconds: 30,
+            ghostDistanceMeters: 112.0
+        )
+        #expect(segmentLead.ghostDeltaMeters == 12)
+        #expect(segmentLead.centerPrimaryLabel == "+12m")
+        #expect(segmentLead.centerSecondaryLabel == "PACER")
+        let leadGhostProg = try #require(segmentLead.ghostProgress)
+        #expect(abs(leadGhostProg - 0.0) < 0.001)
+
+        // Priority 1 active drill step overrides Priority 2 pacer HUD
+        let activeStepSnap = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 1212.0,
+            elapsedSeconds: 450,
+            lapElapsedSeconds: 4,
+            cadenceSPM: 178,
+            targetPaceSecondsPerKm: 300,
+            isCalibrating: false,
+            isPaused: false,
+            statusToken: .electricBlue,
+            useMetricSystem: true,
+            isIndoor: false,
+            ghostElapsedSeconds: 30,
+            ghostDistanceMeters: 112.0,
+            activeStepLabel: "Ramp Up",
+            activeStepRemainingFormatted: "0:08",
+            activeTargetCadenceSPM: nil
+        )
+        #expect(activeStepSnap.centerSecondaryLabel == "RAMP UP")
+        #expect(activeStepSnap.centerPrimaryLabel == "0:08")
+
+        let cadenceStepSnap = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 1212.0,
+            elapsedSeconds: 450,
+            lapElapsedSeconds: 4,
+            cadenceSPM: 180,
+            targetPaceSecondsPerKm: 300,
+            isCalibrating: false,
+            isPaused: false,
+            statusToken: .electricBlue,
+            useMetricSystem: true,
+            isIndoor: true,
+            activeStepLabel: "Sprint",
+            activeStepRemainingFormatted: "0:25",
+            activeTargetCadenceSPM: 180
+        )
+        #expect(cadenceStepSnap.centerSecondaryLabel == "SPRINT")
+        #expect(cadenceStepSnap.centerPrimaryLabel == "0:25")
+        #expect(cadenceStepSnap.centerAccentToken == .vibrantGreen)
+        #expect(cadenceStepSnap.isGhostVisible == false)
+    }
+
+    @Test("LiveTrackSnapshot decodes legacy JSON missing center HUD and isGhostVisible fields seamlessly")
+    func testLegacyLiveTrackSnapshotDecode() throws {
+        let legacyWithGhost = """
+        {
+            "lapNumber": 2,
+            "lapDistanceMeters": 120,
+            "lapProgress": 0.3,
+            "ghostProgress": 0.28,
+            "ghostDeltaMeters": 8,
+            "ghostDeltaLabel": "+8m ahead",
+            "lapHeaderLabel": "Lap 2 • 120/400m",
+            "totalDistanceFormatted": "0.52 km",
+            "lapElapsedFormatted": "0:36",
+            "runnerStrideHz": 2.8,
+            "statusToken": "electricBlue",
+            "accessibilitySummary": "Lap 2"
+        }
+        """
+        let decoded = try JSONDecoder().decode(LiveTrackSnapshot.self, from: Data(legacyWithGhost.utf8))
+        #expect(decoded.isGhostVisible == true)
+        #expect(decoded.centerPrimaryLabel == nil)
+        #expect(decoded.centerSecondaryLabel == nil)
+        #expect(decoded.centerAccentToken == nil)
+    }
+
+    @Test("Completed LiveTrackSnapshot emits Completed VoiceOver summary and halts stride without Paused label")
+    func testCompletedTrackSnapshotAccessibilityAndStride() {
+        let completed = LiveTrackCalculator.calculateSnapshot(
+            totalDistanceMeters: 5750.0,
+            elapsedSeconds: 2706,
+            lapElapsedSeconds: 95,
+            cadenceSPM: 153,
+            targetPaceSecondsPerKm: 400,
+            isCalibrating: false,
+            isPaused: false,
+            isCompleted: true,
+            statusToken: .vibrantGreen,
+            useMetricSystem: true,
+            isIndoor: true
+        )
+        #expect(completed.runnerStrideHz == 0.0)
+        #expect(completed.accessibilitySummary.hasPrefix("Completed."))
+        #expect(!completed.accessibilitySummary.contains("Paused."))
+    }
 }

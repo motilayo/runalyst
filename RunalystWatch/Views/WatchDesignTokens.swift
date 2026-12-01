@@ -26,6 +26,43 @@ public enum WatchColor {
     public static let calibratingBlue = Color(red: 0.2, green: 0.6, blue: 1.0)
 }
 
+// MARK: - Ambient OLED Aura Background
+
+/// Subtle edge-to-edge radial gradient backdrop tailored for Apple Watch OLED displays.
+public struct WatchAmbientAuraBackground: View {
+    public let color: Color
+    public let intensity: Double
+    public let anchor: UnitPoint
+
+    public init(
+        color: Color,
+        intensity: Double = 0.24,
+        anchor: UnitPoint = .top
+    ) {
+        self.color = color
+        self.intensity = intensity
+        self.anchor = anchor
+    }
+
+    public var body: some View {
+        ZStack {
+            Color.black
+            RadialGradient(
+                colors: [
+                    color.opacity(intensity),
+                    color.opacity(intensity * 0.25),
+                    .clear
+                ],
+                center: anchor,
+                startRadius: 8,
+                endRadius: 170
+            )
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
 // MARK: - Watch SF Symbols
 
 /// Standard SF Symbols used across Apple Watch companion workout surfaces.
@@ -34,7 +71,7 @@ public enum WatchIcon {
     public static let indoor = "figure.run.treadmill"
     public static let pace = "speedometer"
     public static let heartRate = "heart.fill"
-    public static let cadence = "metronome.fill"
+    public static let cadence = "shoeprints.fill"
     public static let companion = "figure.run"
     public static let drill = "sparkles"
 }
@@ -182,14 +219,10 @@ public struct WatchSemanticMetricPill: View {
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -251,5 +284,39 @@ public struct WatchBezelTrackShape: Shape {
         path.addLine(to: CGPoint(x: midX, y: minY))
 
         return path
+    }
+}
+
+// MARK: - Transition & Cue Banner
+
+/// High-contrast, non-blocking 3-4s top overlay banner bound to `PacingDisplayState.bannerText`.
+public struct WatchTransitionBanner: View {
+    public let text: String
+
+    public init(text: String) {
+        self.text = text
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(WatchColor.cadence.opacity(0.24))
+                }
+            }
+            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
+            .allowsHitTesting(false)
+            .accessibilityLabel(text)
     }
 }

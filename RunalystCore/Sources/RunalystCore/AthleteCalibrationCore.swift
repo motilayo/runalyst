@@ -117,6 +117,8 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
     public let prescribedDurationMinutes: Int?
     /// Optional readiness and limiter hint forwarded from iPhone.
     public let readinessHint: WatchReadinessHint?
+    /// Optional unified multi-segment session plan executed sequentially on Apple Watch.
+    public let sessionPlan: SessionPlan?
 
     public init(
         targetPaceSecondsPerKm: Int? = nil,
@@ -127,7 +129,8 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
         prescribedDrillId: String? = nil,
         targetCadenceSPM: Int? = nil,
         prescribedDurationMinutes: Int? = nil,
-        readinessHint: WatchReadinessHint? = nil
+        readinessHint: WatchReadinessHint? = nil,
+        sessionPlan: SessionPlan? = nil
     ) {
         self.targetPaceSecondsPerKm = targetPaceSecondsPerKm
         self.intent = intent
@@ -138,6 +141,7 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
         self.targetCadenceSPM = targetCadenceSPM
         self.prescribedDurationMinutes = prescribedDurationMinutes
         self.readinessHint = readinessHint
+        self.sessionPlan = sessionPlan
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -150,6 +154,7 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
         case targetCadenceSPM
         case prescribedDurationMinutes
         case readinessHint
+        case sessionPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -163,6 +168,7 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
         self.targetCadenceSPM = try container.decodeIfPresent(Int.self, forKey: .targetCadenceSPM)
         self.prescribedDurationMinutes = try container.decodeIfPresent(Int.self, forKey: .prescribedDurationMinutes)
         self.readinessHint = try container.decodeIfPresent(WatchReadinessHint.self, forKey: .readinessHint)
+        self.sessionPlan = try container.decodeIfPresent(SessionPlan.self, forKey: .sessionPlan)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -176,6 +182,7 @@ public struct PacingSessionIntent: Sendable, Codable, Equatable {
         try container.encodeIfPresent(targetCadenceSPM, forKey: .targetCadenceSPM)
         try container.encodeIfPresent(prescribedDurationMinutes, forKey: .prescribedDurationMinutes)
         try container.encodeIfPresent(readinessHint, forKey: .readinessHint)
+        try container.encodeIfPresent(sessionPlan, forKey: .sessionPlan)
     }
 }
 
@@ -283,6 +290,33 @@ public enum AthleteCalibrationCore {
         )
     }
 
+    /// Hydrates a calibrated profile from persisted `MacroProfile` longitudinal metrics after a cold background wake.
+    /// Falls back to `fallbackProfile(age:)` when no persisted baseline HR history is available.
+    public static func hydrateFromMacroProfile(
+        baselineHR: Double?,
+        restingHRSamples: [Double] = [],
+        age: Int? = nil
+    ) -> AthleteCalibrationProfile {
+        guard let avgHR = baselineHR, avgHR > 100.0 else {
+            return fallbackProfile(age: age)
+        }
+        let estimatedMaxHR = min(215.0, max(150.0, avgHR / 0.78))
+        let sortedRHR = restingHRSamples.filter { $0 > 0.0 }.sorted()
+        let restingHR: Double? = {
+            guard !sortedRHR.isEmpty else { return nil }
+            let mid = sortedRHR.count / 2
+            return (sortedRHR.count % 2 == 1)
+                ? sortedRHR[mid]
+                : (sortedRHR[mid - 1] + sortedRHR[mid]) / 2.0
+        }()
+        return AthleteCalibrationProfile(
+            maxHR: estimatedMaxHR,
+            restingHR: restingHR,
+            powerToHRTopQuartile: nil,
+            isFallback: false
+        )
+    }
+
     /// Generates a safe fallback profile when no historical telemetry is available on-device.
     public static func fallbackProfile(age: Int? = nil) -> AthleteCalibrationProfile {
         let maxHR: Double = {
@@ -308,15 +342,78 @@ public enum AthleteCalibrationCore {
         subjectiveDistress: Bool = false,
         day: String,
         targetPaceSecondsPerKm: Int? = nil,
-        readinessHint: WatchReadinessHint? = nil
+        readinessHint: WatchReadinessHint? = nil,
+        profile: AthleteCalibrationProfile? = nil,
+        readinessState: String? = nil,
+        isPrimerCompleted: Bool = false,
+        primerDurationMinutes: Int? = nil,
+        mainRunDurationMinutes: Int? = nil,
+        sessionPlan: SessionPlan? = nil,
+        location: PacingLocation = .outdoor
     ) -> PacingSessionIntent {
+        let (drillTitle, drillId): (String?, String?) = {
+            guard !subjectiveDistress, !isPrimerCompleted, let spec, spec.kind != "rest" else {
+                return (nil, nil)
+            }
+            if let primer = spec.primerTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !primer.isEmpty {
+                let id = PrimerDrillKey(identifier: primer)?.rawValue ?? DrillScheduleCore.normalizeDrillIdentifier(primer)
+                return (primer, id)
+            }
+            if let key = PrimerDrillKey(identifier: spec.title), key != .zone2Run, key != .recoveryJog {
+                return (key.title, key.rawValue)
+            }
+            return (nil, nil)
+        }()
+
         let (targetCadenceSPM, prescribedDurationMinutes): (Int?, Int?) = {
             guard let spec, spec.kind != "rest" else {
                 return (nil, nil)
             }
+            let baseCadence = (spec.cadenceFloor ?? 0) > 0 ? spec.cadenceFloor : readinessHint?.calibratedCadenceFloorSPM
+            let fallbackDur = spec.minutesHigh > 0 ? spec.minutesHigh : (spec.minutesLow > 0 ? spec.minutesLow : nil)
+            let duration = (isPrimerCompleted ? mainRunDurationMinutes : nil) ?? fallbackDur
+
+            if let drill = drillTitle, let base = baseCadence {
+                let isFatigued = subjectiveDistress || (readinessHint?.isClearedForQuality == false)
+                let drillKey = PrimerDrillKey(identifier: drill) ?? .cadencePyramids
+                let band = SessionSynthesisCore.targetCadenceBand(
+                    for: drillKey,
+                    isAcuteFatigue: isFatigued,
+                    isDeload: false,
+                    baseCadence: base
+                )
+                let numbers = band
+                    .components(separatedBy: CharacterSet.decimalDigits.inverted)
+                    .filter { !$0.isEmpty }
+                    .compactMap { Int($0) }
+                if numbers.count >= 2 {
+                    return ((numbers[0] + numbers[1]) / 2, duration)
+                } else if let first = numbers.first {
+                    return (first, duration)
+                }
+                return (base + 7, duration)
+            }
+
             let cadence = (spec.cadenceFloor ?? 0) > 0 ? spec.cadenceFloor : nil
-            let duration = spec.minutesHigh > 0 ? spec.minutesHigh : (spec.minutesLow > 0 ? spec.minutesLow : nil)
             return (cadence, duration)
+        }()
+
+        let resolvedSessionPlan: SessionPlan? = {
+            if let sessionPlan, !subjectiveDistress {
+                return sessionPlan
+            }
+            return SessionPlanCore.makePlan(
+                spec: spec,
+                profile: profile,
+                readinessHint: readinessHint,
+                readinessState: readinessState,
+                subjectiveDistress: subjectiveDistress,
+                isPrimerCompleted: isPrimerCompleted,
+                primerDurationMinutes: primerDurationMinutes,
+                primerTargetCadenceSPM: drillTitle != nil ? targetCadenceSPM : nil,
+                mainRunDurationMinutes: mainRunDurationMinutes,
+                location: location
+            )
         }()
 
         // Protection Mandate: Subjective distress forces recovery intent and overrides race goals
@@ -326,9 +423,12 @@ public enum AthleteCalibrationCore {
                 intent: .recovery,
                 subjectiveDistress: true,
                 validForDay: day,
+                prescribedDrillTitle: nil,
+                prescribedDrillId: nil,
                 targetCadenceSPM: targetCadenceSPM,
                 prescribedDurationMinutes: prescribedDurationMinutes,
-                readinessHint: readinessHint
+                readinessHint: readinessHint,
+                sessionPlan: resolvedSessionPlan
             )
         }
 
@@ -338,9 +438,12 @@ public enum AthleteCalibrationCore {
                 intent: .steady,
                 subjectiveDistress: false,
                 validForDay: day,
+                prescribedDrillTitle: nil,
+                prescribedDrillId: nil,
                 targetCadenceSPM: nil,
                 prescribedDurationMinutes: nil,
-                readinessHint: readinessHint
+                readinessHint: readinessHint,
+                sessionPlan: resolvedSessionPlan
             )
         }
 
@@ -377,9 +480,12 @@ public enum AthleteCalibrationCore {
             intent: resolvedIntent,
             subjectiveDistress: false,
             validForDay: day,
+            prescribedDrillTitle: drillTitle,
+            prescribedDrillId: drillId,
             targetCadenceSPM: targetCadenceSPM,
             prescribedDurationMinutes: prescribedDurationMinutes,
-            readinessHint: readinessHint
+            readinessHint: readinessHint,
+            sessionPlan: resolvedSessionPlan
         )
     }
 
@@ -389,14 +495,28 @@ public enum AthleteCalibrationCore {
         subjectiveDistress: Bool = false,
         day: String,
         targetPaceSecondsPerKm: Int? = nil,
-        readinessHint: WatchReadinessHint? = nil
+        readinessHint: WatchReadinessHint? = nil,
+        profile: AthleteCalibrationProfile? = nil,
+        readinessState: String? = nil,
+        isPrimerCompleted: Bool = false,
+        primerDurationMinutes: Int? = nil,
+        mainRunDurationMinutes: Int? = nil,
+        sessionPlan: SessionPlan? = nil,
+        location: PacingLocation = .outdoor
     ) -> PacingSessionIntent {
         makeIntent(
             spec: spec,
             subjectiveDistress: subjectiveDistress,
             day: day,
             targetPaceSecondsPerKm: targetPaceSecondsPerKm,
-            readinessHint: readinessHint
+            readinessHint: readinessHint,
+            profile: profile,
+            readinessState: readinessState,
+            isPrimerCompleted: isPrimerCompleted,
+            primerDurationMinutes: primerDurationMinutes,
+            mainRunDurationMinutes: mainRunDurationMinutes,
+            sessionPlan: sessionPlan,
+            location: location
         )
     }
 
@@ -408,7 +528,11 @@ public enum AthleteCalibrationCore {
         durationMinutes: Int? = nil,
         day: String,
         subjectiveDistress: Bool = false,
-        readinessHint: WatchReadinessHint? = nil
+        readinessHint: WatchReadinessHint? = nil,
+        profile: AthleteCalibrationProfile? = nil,
+        readinessState: String? = nil,
+        sessionPlan: SessionPlan? = nil,
+        location: PacingLocation = .outdoor
     ) -> PacingSessionIntent {
         let cadenceSPM: Int? = {
             guard let targetCadence else { return nil }
@@ -422,6 +546,27 @@ public enum AthleteCalibrationCore {
             return numbers.first
         }()
 
+        let resolvedPlan: SessionPlan? = {
+            if let sessionPlan, !subjectiveDistress {
+                return sessionPlan
+            }
+            guard !subjectiveDistress else { return nil }
+            let resolvedState = readinessState
+                ?? (readinessHint?.isClearedForQuality == false ? "acuteFatigue" : "productive")
+            return SessionPlanCore.makePlan(
+                primer: PrimerPlanInput(
+                    title: title,
+                    drillId: drillId,
+                    durationMinutes: durationMinutes,
+                    targetCadenceSPM: cadenceSPM,
+                    readinessState: resolvedState
+                ),
+                mainRun: nil,
+                profile: profile,
+                location: location
+            )
+        }()
+
         return PacingSessionIntent(
             targetPaceSecondsPerKm: nil,
             intent: .intervals,
@@ -431,7 +576,8 @@ public enum AthleteCalibrationCore {
             prescribedDrillId: drillId,
             targetCadenceSPM: cadenceSPM,
             prescribedDurationMinutes: durationMinutes,
-            readinessHint: readinessHint
+            readinessHint: readinessHint,
+            sessionPlan: resolvedPlan
         )
     }
 
@@ -462,13 +608,20 @@ public enum AthleteCalibrationCore {
     ///   - currentDayString: Today's calendar date string ("yyyy-MM-dd", en_US_POSIX) provided by the caller.
     ///   - selectedTargetPaceSecondsPerKm: Runner-selected pace option on watch (defaults to `nil` for "Just Run").
     ///   - fallbackAge: Chronological age for Tanaka derivation if no profile exists.
+    ///   - localCompletedDayString: Optional ISO-8601 day string recorded locally on Watch upon workout completion.
+    ///   - localCompletedSummaryLabel: Optional summary label recorded locally on Watch upon workout completion.
     /// - Returns: A resolved session configuration indicating whether a pace picker is required.
     public static func resolveWatchSession(
         cachedContext: WatchPacingContext?,
         currentDayString: String,
         selectedTargetPaceSecondsPerKm: Int? = nil,
-        fallbackAge: Int? = nil
+        fallbackAge: Int? = nil,
+        localCompletedDayString: String? = nil,
+        localCompletedSummaryLabel: String? = nil
     ) -> WatchResolvedSessionConfig {
+        let isLocalCompletedToday = (localCompletedDayString == currentDayString)
+        let localSummary = isLocalCompletedToday ? localCompletedSummaryLabel : nil
+
         guard let cachedContext, cachedContext.isSupportedSchema else {
             // Case 1: No cached context or unsupported schema -> Fallback profile + picker required
             let maxHR: Double = {
@@ -495,11 +648,17 @@ public enum AthleteCalibrationCore {
                 intent: intent,
                 requiresTargetPacePicker: true,
                 isIndoorPreferred: false,
-                isPhoneSessionSynced: false
+                isPhoneSessionSynced: false,
+                isTodayCompleted: isLocalCompletedToday,
+                completedSummaryLabel: localSummary
             )
         }
 
-        if cachedContext.intent.validForDay == currentDayString {
+        let isSyncedToday = (cachedContext.intent.validForDay == currentDayString)
+        let resolvedIsTodayCompleted = (isSyncedToday && cachedContext.isTodayCompleted) || isLocalCompletedToday
+        let resolvedSummary = (isSyncedToday ? cachedContext.completedSummaryLabel : nil) ?? localSummary
+
+        if isSyncedToday {
             // Case 2: Fresh context for today -> Use profile & intent directly
             let finalTarget = selectedTargetPaceSecondsPerKm ?? cachedContext.intent.targetPaceSecondsPerKm
             let resolvedIntent = PacingSessionIntent(
@@ -511,15 +670,21 @@ public enum AthleteCalibrationCore {
                 prescribedDrillId: cachedContext.intent.prescribedDrillId,
                 targetCadenceSPM: cachedContext.intent.targetCadenceSPM,
                 prescribedDurationMinutes: cachedContext.intent.prescribedDurationMinutes,
-                readinessHint: cachedContext.intent.readinessHint
+                readinessHint: cachedContext.intent.readinessHint,
+                sessionPlan: cachedContext.intent.sessionPlan
             )
-            let needsPicker = cachedContext.intent.prescribedDrillTitle == nil && cachedContext.intent.targetPaceSecondsPerKm == nil
+            let hasSessionSegments = !(cachedContext.intent.sessionPlan?.segments.isEmpty ?? true)
+            let needsPicker = cachedContext.intent.prescribedDrillTitle == nil
+                && cachedContext.intent.targetPaceSecondsPerKm == nil
+                && !hasSessionSegments
             return WatchResolvedSessionConfig(
                 profile: cachedContext.profile,
                 intent: resolvedIntent,
                 requiresTargetPacePicker: needsPicker,
                 isIndoorPreferred: cachedContext.isIndoorPreferred ?? false,
-                isPhoneSessionSynced: true
+                isPhoneSessionSynced: true,
+                isTodayCompleted: resolvedIsTodayCompleted,
+                completedSummaryLabel: resolvedSummary
             )
         } else {
             // Case 3: Stale intent from prior day -> Reuse profile, reset to steady intent + require picker
@@ -535,7 +700,9 @@ public enum AthleteCalibrationCore {
                 intent: intent,
                 requiresTargetPacePicker: true,
                 isIndoorPreferred: cachedContext.isIndoorPreferred ?? false,
-                isPhoneSessionSynced: false
+                isPhoneSessionSynced: false,
+                isTodayCompleted: resolvedIsTodayCompleted,
+                completedSummaryLabel: resolvedSummary
             )
         }
     }
@@ -543,22 +710,10 @@ public enum AthleteCalibrationCore {
     // MARK: - Private Helpers
 
     private static func parseTargetPace(from paceBand: String?) -> Int? {
-        guard let paceBand else { return nil }
-
-        // If band contains a range like "5:15 - 5:35 /km", take the midpoint
-        if paceBand.contains("-") {
-            let components = paceBand.split(separator: "-")
-            if components.count == 2,
-               let p1 = WorkoutMathCalculatorCore.parsePaceSeconds(from: String(components[0])),
-               let p2 = WorkoutMathCalculatorCore.parsePaceSeconds(from: String(components[1])) {
-                return Int(((p1 + p2) / 2.0).rounded())
-            }
+        let (lower, upper) = SessionPlanCore.parsePaceBand(from: paceBand)
+        if let lower, let upper {
+            return Int(((lower + upper) / 2.0).rounded())
         }
-
-        if let seconds = WorkoutMathCalculatorCore.parsePaceSeconds(from: paceBand) {
-            return Int(seconds.rounded())
-        }
-
-        return nil
+        return lower.map { Int($0.rounded()) }
     }
 }

@@ -53,18 +53,54 @@ struct RunalystTrackLiveActivity: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.snapshot.trackSnapshot?.lapHeaderLabel ?? context.state.snapshot.headerTitle)
-                        .font(.system(.caption2, design: .rounded).bold())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                    let segTitle = context.state.segmentTitle ?? context.state.snapshot.segmentTitle
+                    let segIndex = context.state.segmentIndexLabel ?? context.state.snapshot.segmentIndexLabel
+                    let segRemaining = WatchLiveRunSnapshot.formatSegmentRemaining(
+                        seconds: context.state.segmentRemainingSeconds ?? context.state.snapshot.segmentRemainingSeconds
+                    )
+
+                    if let stepLabel = WatchLiveRunSnapshot.formatSegmentStepLabel(indexLabel: segIndex, title: segTitle) {
+                        HStack(spacing: 6) {
+                            Text(stepLabel)
+                                .font(.system(.caption2, design: .rounded).bold())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            if let segRemaining {
+                                Text(segRemaining)
+                                    .font(.system(.caption2, design: .rounded).bold().monospacedDigit())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color(token: .electricBlue).opacity(0.22))
+                                    .foregroundStyle(Color(token: .electricBlue))
+                                    .clipShape(Capsule())
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
+                        }
+                    } else if let segRemaining {
+                        Text(segRemaining)
+                            .font(.system(.caption2, design: .rounded).bold().monospacedDigit())
+                            .foregroundStyle(Color(token: .electricBlue))
+                            .lineLimit(1)
+                    } else {
+                        Text(context.state.snapshot.trackSnapshot?.lapHeaderLabel ?? context.state.snapshot.headerTitle)
+                            .font(.system(.caption2, design: .rounded).bold())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 4) {
+                        let isGhostVisible = context.state.snapshot.trackSnapshot?.isGhostVisible
+                            ?? (context.state.snapshot.trackSnapshot?.ghostProgress != nil)
                         DynamicIslandTrackDotView(
                             lapProgress: context.state.snapshot.trackSnapshot?.lapProgress ?? 0.0,
-                            ghostProgress: context.state.snapshot.phase == .calibrating ? nil : context.state.snapshot.trackSnapshot?.ghostProgress,
+                            ghostProgress: (context.state.snapshot.phase == .calibrating || !isGhostVisible)
+                                ? nil
+                                : context.state.snapshot.trackSnapshot?.ghostProgress,
                             statusToken: context.state.snapshot.biometricStatusToken,
                             isPaused: context.state.snapshot.isPaused
                         )
@@ -116,26 +152,56 @@ private struct LockScreenLiveActivityRootView: View {
         if context.state.snapshot.phase == .completed, let debrief = context.state.snapshot.completedDebrief {
             completedDebriefView(debrief: debrief)
         } else {
-            activeWorkoutView(snapshot: context.state.snapshot, displayMode: context.state.displayMode, isWatchReachable: context.state.isWatchReachable)
+            activeWorkoutView(state: context.state)
         }
     }
 
     // MARK: - Active Workout View
 
     @ViewBuilder
-    private func activeWorkoutView(snapshot: WatchLiveRunSnapshot, displayMode: LiveActivityDisplayMode, isWatchReachable: Bool) -> some View {
+    private func activeWorkoutView(state: RunalystTrackActivityAttributes.ContentState) -> some View {
+        let snapshot = state.snapshot
+        let displayMode = state.displayMode
+        let isWatchReachable = state.isWatchReachable
+        let segTitle = state.segmentTitle ?? snapshot.segmentTitle
+        let segIndex = state.segmentIndexLabel ?? snapshot.segmentIndexLabel
+        let segRemaining = WatchLiveRunSnapshot.formatSegmentRemaining(
+            seconds: state.segmentRemainingSeconds ?? snapshot.segmentRemainingSeconds
+        )
+        let stepLabel = WatchLiveRunSnapshot.formatSegmentStepLabel(indexLabel: segIndex, title: segTitle)
+
         VStack(alignment: .leading, spacing: 5) {
-            // Compact Single-Line Header Row: Title, Subtitle, Cumulative Distance, Elapsed Time
+            // Compact Single-Line Header Row: Active Segment Step & Countdown (or Title/Subtitle), Distance, Elapsed Time
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(snapshot.headerTitle)
-                    .font(.system(.subheadline, design: .rounded).bold())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text("• \(snapshot.headerTitle == snapshot.runIntent.title ? (snapshot.location == .indoor ? "Indoor" : "Outdoor") : snapshot.intentAndLocationSubtitle)")
-                    .font(.system(.caption2, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                if stepLabel != nil || segRemaining != nil {
+                    Text(stepLabel ?? snapshot.headerTitle)
+                        .font(.system(.subheadline, design: .rounded).bold())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if let segRemaining {
+                        Text(segRemaining)
+                            .font(.system(.caption2, design: .rounded).bold().monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color(token: .electricBlue).opacity(0.22))
+                            .foregroundStyle(Color(token: .electricBlue))
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                } else {
+                    Text(snapshot.headerTitle)
+                        .font(.system(.subheadline, design: .rounded).bold())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("• \(snapshot.headerTitle == snapshot.runIntent.title ? (snapshot.location == .indoor ? "Indoor" : "Outdoor") : snapshot.intentAndLocationSubtitle)")
+                        .font(.system(.caption2, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
 
                 Spacer(minLength: 4)
 
@@ -144,11 +210,13 @@ private struct LockScreenLiveActivityRootView: View {
                         .font(.system(.caption2, design: .rounded).monospacedDigit().bold())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                 }
                 Text(snapshot.elapsedTimeFormatted)
                     .font(.system(.subheadline, design: .rounded).monospacedDigit().bold())
                     .foregroundStyle(snapshot.phase == .paused ? Color(token: .recoverOrange) : .primary)
                     .lineLimit(1)
+                    .layoutPriority(1)
             }
 
             // Mode-Switched Lock Screen Presentation View

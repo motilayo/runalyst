@@ -168,19 +168,25 @@ enum DrillIntervalEvaluator {
         let baselineCadence: Int
         let oscDelta: Double
         let durationCategory: DrillDuration
+        let isIndoor: Bool
+        let expectedIterationsOverride: Int?
 
         init(
             drillId: PreRunDrillId,
             effectiveRange: ClosedRange<Int>?,
             baselineCadence: Int,
             oscDelta: Double = 0.0,
-            durationCategory: DrillDuration = .fifteenMinutes
+            durationCategory: DrillDuration = .fifteenMinutes,
+            isIndoor: Bool = false,
+            expectedIterationsOverride: Int? = nil
         ) {
             self.drillId = drillId
             self.effectiveRange = effectiveRange
             self.baselineCadence = baselineCadence
             self.oscDelta = oscDelta
             self.durationCategory = durationCategory
+            self.isIndoor = isIndoor
+            self.expectedIterationsOverride = expectedIterationsOverride
         }
 
         var toCore: DrillEvaluationContextCore {
@@ -243,11 +249,15 @@ enum DrillIntervalEvaluator {
         _ segments: [DrillSegment],
         context: Context
     ) -> DrillIntervalSummary? {
-        let schedule = DrillSchedule.schedule(for: context.drillId, duration: context.durationCategory)
+        let schedule = DrillSchedule.schedule(
+            for: context.drillId,
+            duration: context.durationCategory,
+            isIndoor: context.isIndoor
+        )
         guard let coreSummary = DrillEvaluationCore.evaluateSegments(
             segments.map(\.toCore),
             context: context.toCore,
-            expectedIterations: schedule.iterations,
+            expectedIterations: context.expectedIterationsOverride ?? schedule.iterations,
             warmupSeconds: schedule.warmup,
             workSeconds: schedule.workSec
         ) else { return nil }
@@ -266,16 +276,20 @@ enum DrillIntervalEvaluator {
         baselineCadence: Int,
         workoutDuration: Double,
         oscDelta: Double = 0.0,
-        targetCadenceOverride: String? = nil
+        targetCadenceOverride: String? = nil,
+        primerSegmentEndOffsetSeconds: Double? = nil,
+        workoutStartDate: Date? = nil,
+        isIndoor: Bool = false
     ) -> DrillIntervalSummary {
-        let durationCategory: DrillDuration
-        if workoutDuration <= 720 { // <= 12 min
-            durationCategory = .tenMinutes
-        } else if workoutDuration >= 1500 { // >= 25 min
-            durationCategory = .thirtyMinutes
-        } else {
-            durationCategory = .fifteenMinutes
-        }
+        let primerEndOffset = primerSegmentEndOffsetSeconds.flatMap { $0 > 0 ? $0 : nil }
+        let effectiveDuration = primerEndOffset ?? workoutDuration
+        let resolvedCoreSchedule = DrillScheduleCore.evaluationSchedule(
+            for: drillId.rawValue,
+            effectiveDurationSeconds: effectiveDuration,
+            isIndoor: isIndoor
+        )
+        let durationCategory = DrillDuration.canonical(forRawMinutes: resolvedCoreSchedule.durationMinutes)
+        let schedule = DrillSchedule(drillId: drillId, durationCategory: durationCategory, core: resolvedCoreSchedule)
 
         let template = DrillTemplate.template(for: drillId)
         let targetCadenceStr = targetCadenceOverride ?? template.calculateTargetCadence(baselineCadence)
@@ -283,7 +297,8 @@ enum DrillIntervalEvaluator {
             id: drillId,
             previousCadence: baselineCadence,
             targetCadence: targetCadenceStr,
-            duration: durationCategory
+            duration: durationCategory,
+            isIndoor: isIndoor
         )
 
         let context = Context(
@@ -291,21 +306,27 @@ enum DrillIntervalEvaluator {
             effectiveRange: preRunDrill.effectiveTargetCadence,
             baselineCadence: baselineCadence,
             oscDelta: oscDelta,
-            durationCategory: durationCategory
+            durationCategory: durationCategory,
+            isIndoor: isIndoor,
+            expectedIterationsOverride: resolvedCoreSchedule.iterations
         )
 
-        let coreBuckets = buckets.map {
-            TelemetryBucket(
-                timestamp: $0.startTime,
-                durationSeconds: $0.durationSeconds,
-                distanceMeters: $0.distanceMeters,
-                paceSecondsPerKm: $0.meanPaceSecPerKm,
-                cadenceSPM: $0.meanCadence,
-                heartRateBPM: $0.meanHR,
-                verticalOscillationCm: $0.meanVerticalOscillation > 0 ? $0.meanVerticalOscillation : nil,
-                strideLengthMeters: $0.meanStrideLength > 0 ? $0.meanStrideLength : nil,
-                elevationGainMeters: $0.elevationGainMeters
+        let allCoreBuckets = buckets.map { $0.toTelemetryBucket() }
+        let anchorStart = workoutStartDate ?? workout?.startDate ?? allCoreBuckets.min(by: { $0.timestamp < $1.timestamp })?.timestamp
+        let coreBuckets: [TelemetryBucket]
+        let effectiveBuckets: [BucketData]
+        if let primerEndOffset {
+            let sliced = TelemetrySliceCore.sliceBuckets(
+                allCoreBuckets,
+                startSeconds: 0.0,
+                endSeconds: primerEndOffset,
+                workoutStart: anchorStart
             )
+            coreBuckets = sliced
+            effectiveBuckets = sliced.map(BucketData.init(from:))
+        } else {
+            coreBuckets = allCoreBuckets
+            effectiveBuckets = buckets
         }
 
         // Continuous drills (Zone 2, Recovery Jog, Aerobic Flush)
@@ -314,27 +335,53 @@ enum DrillIntervalEvaluator {
             return DrillIntervalSummary(core: coreSummary, drillId: drillId)
         }
 
-        let schedule = DrillSchedule.schedule(for: drillId, duration: durationCategory)
-
         // MARK: - Tier 1: Native HKWorkoutActivity Extraction (Apple Watch WorkoutKit)
-        if let workout = workout, workout.workoutActivities.count >= 2 {
-            if let summary = evaluateFromActivities(
-                activities: workout.workoutActivities,
-                buckets: buckets,
-                context: context
-            ) {
+        if let workout = workout {
+            let scopedActivities: [HKWorkoutActivity]
+            if let primerEndOffset, let anchorStart {
+                scopedActivities = TelemetrySliceCore.slice(
+                    workout.workoutActivities,
+                    workoutStart: anchorStart,
+                    startSeconds: 0.0,
+                    endSeconds: primerEndOffset,
+                    timestamp: \.startDate,
+                    durationSeconds: \.duration
+                )
+            } else {
+                scopedActivities = workout.workoutActivities
+            }
+            if scopedActivities.count >= 2,
+               let summary = evaluateFromActivities(
+                   activities: scopedActivities,
+                   buckets: effectiveBuckets,
+                   context: context
+               ) {
                 return summary
             }
         }
 
         // MARK: - Tier 2: Native HKWorkoutEvent Lap/Segment Extraction
-        if let workout = workout, let events = workout.workoutEvents,
-           events.filter({ $0.type == .lap || $0.type == .segment }).count >= 4 {
-            if let summary = evaluateFromEvents(
-                events: events,
-                buckets: buckets,
-                context: context
-            ) {
+        if let workout = workout, let events = workout.workoutEvents {
+            let scopedEvents: [HKWorkoutEvent]
+            if let primerEndOffset, let anchorStart {
+                let nonBoundary = events.filter { $0.metadata?["RunalystSegmentRole"] == nil }
+                scopedEvents = TelemetrySliceCore.slice(
+                    nonBoundary,
+                    workoutStart: anchorStart,
+                    startSeconds: 0.0,
+                    endSeconds: primerEndOffset,
+                    timestamp: { $0.dateInterval.start },
+                    durationSeconds: { $0.dateInterval.duration }
+                )
+            } else {
+                scopedEvents = events.filter { $0.metadata?["RunalystSegmentRole"] == nil }
+            }
+            if scopedEvents.filter({ $0.type == .lap || $0.type == .segment }).count >= 4,
+               let summary = evaluateFromEvents(
+                   events: scopedEvents,
+                   buckets: effectiveBuckets,
+                   context: context
+               ) {
                 return summary
             }
         }

@@ -806,8 +806,8 @@ struct AdaptivePacingCoreWatchCompanionTests {
             totalDistanceMeters: 5150.0,
             useMetricSystem: true
         )
-        // Must NOT emit "until kilometer 1." — must report across the run
-        #expect(debrief.formInsightBullet == "Held steady 150 SPM turnover across the run.")
+        // Must NOT emit "until kilometer 1." — reports measured running avg (146) vs 150 floor
+        #expect(debrief.formInsightBullet == "Averaged 146 SPM turnover (floor 150 SPM).")
     }
 
     @Test("WatchRunDebrief: solid cadence drop after establishment records distance only after debounce")
@@ -893,7 +893,7 @@ struct AdaptivePacingCoreWatchCompanionTests {
             totalDistanceMeters: 5000.0,
             useMetricSystem: true
         )
-        #expect(debrief.formInsightBullet == "Held steady 168 SPM turnover until kilometer 4.")
+        #expect(debrief.formInsightBullet == "Held steady 158 SPM turnover until kilometer 4.")
     }
 
     @Test("WatchRunDebrief: sub-1km solid cadence distance falls back to across the run")
@@ -905,6 +905,10 @@ struct AdaptivePacingCoreWatchCompanionTests {
             configuration: .forWatchCompanion(intent: .adaptiveBase)
         )
         core.cadenceBaselineSPM = 168
+        core.totalCadenceSum = 168.0 * 600
+        core.cadenceSampleCount = 600
+        core.runningCadenceSum = 168.0 * 600
+        core.runningCadenceSampleCount = 600
 
         // Metric: < 1000m falls back to "across the run"
         core.solidCadenceUntilDistanceMeters = 850.0
@@ -1544,5 +1548,217 @@ struct AdaptivePacingCoreWatchCompanionTests {
             configuration: customConfig
         )
         #expect(corePreserved.configuration.cadenceFloorSPM == 160)
+    }
+
+    @Test("WatchRunDebrief: 20s HR excursion opening effortEase stamps firstDriftElapsedSeconds and never falsely praises full aerobic band")
+    func testEffortEaseStampsDriftAndPreventsContradictoryDebrief() throws {
+        let plan = try #require(
+            SessionPlanCore.makePlan(
+                primer: nil,
+                mainRun: MainRunPlanInput(
+                    title: "Zone 1 Recovery",
+                    durationMinutes: 20,
+                    intensityZone: .zone1Flush,
+                    targetCadenceSPM: 150,
+                    hrCeilingBPM: 138
+                ),
+                profile: standardProfile
+            )
+        )
+        let intent = PacingSessionIntent(
+            targetPaceSecondsPerKm: 390,
+            intent: .recovery,
+            subjectiveDistress: false,
+            validForDay: "2026-11-19",
+            sessionPlan: plan
+        )
+        var core = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: intent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .recovery)
+        )
+
+        // First 90s grace at safe HR 130 BPM
+        for sec in 1...90 {
+            _ = core.ingest(
+                makeTick(second: sec, hr: 130.0, speed: 2.5, power: 180.0, cadence: 154.0),
+                totalDistanceMeters: Double(sec) * 2.5
+            )
+        }
+        #expect(core.effortEaseCount == 0)
+        #expect(core.firstDriftElapsedSeconds == nil)
+
+        // Excursion 1: HR 152 (> 138) for 25s -> opens 1st effortEase (120s duration) and stamps firstDriftElapsedSeconds
+        for sec in 91...115 {
+            _ = core.ingest(
+                makeTick(second: sec, hr: 152.0, speed: 2.5, power: 180.0, cadence: 154.0),
+                totalDistanceMeters: Double(sec) * 2.5
+            )
+        }
+        #expect(core.effortEaseCount == 1)
+        let firstDrift = try #require(core.firstDriftElapsedSeconds)
+        #expect(firstDrift >= 110.0)
+
+        // Let 1st effortEase expire over 120s at safe HR 132 BPM, then Excursion 2 for 25s -> opens 2nd effortEase
+        for sec in 116...245 {
+            _ = core.ingest(
+                makeTick(second: sec, hr: 132.0, speed: 2.5, power: 180.0, cadence: 154.0),
+                totalDistanceMeters: Double(sec) * 2.5
+            )
+        }
+        #expect(core.activeBlock.kind == .none)
+
+        for sec in 246...270 {
+            _ = core.ingest(
+                makeTick(second: sec, hr: 152.0, speed: 2.5, power: 180.0, cadence: 154.0),
+                totalDistanceMeters: Double(sec) * 2.5
+            )
+        }
+        #expect(core.effortEaseCount == 2)
+
+        let debrief = core.buildRunDebrief(elapsedSeconds: 1200.0, totalDistanceMeters: 3000.0, useMetricSystem: true)
+        #expect(debrief.adaptationsBullet.contains("2 effort-ease blocks"))
+        #expect(!debrief.efficiencyScoreBullet.contains("Stayed in live aerobic band for all"))
+        #expect(debrief.efficiencyScoreBullet == "Stayed in live aerobic band for 2 minutes before recovery shift.")
+
+        // Defensive guard: even if firstDriftElapsedSeconds were nil while effortEaseCount > 0, never emit "all X minutes"
+        var manualCore = AdaptivePacingCore(profile: standardProfile, intent: standardIntent, location: .outdoor)
+        manualCore.effortEaseCount = 2
+        let manualDebrief = manualCore.buildRunDebrief(elapsedSeconds: 1200.0, totalDistanceMeters: 3000.0, useMetricSystem: true)
+        #expect(!manualDebrief.efficiencyScoreBullet.contains("Stayed in live aerobic band for all"))
+    }
+
+    @Test("WatchRunDebrief: reports measured running cadence (144 vs 148 baseline), suppresses late-drop when cadence rises afterward, and flags below-floor average")
+    func testWatchRunDebriefMeasuredCadenceRecoveryAndBelowFloor() throws {
+        // 1. Uses actual measured running cadence (144), NOT cadenceBaselineSPM / target (148)
+        let intentWithBaseline = PacingSessionIntent(
+            targetPaceSecondsPerKm: 330,
+            intent: .steady,
+            subjectiveDistress: false,
+            validForDay: "2026-11-19",
+            targetCadenceSPM: 148
+        )
+        var measuredCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: intentWithBaseline,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase, cadenceFloorSPM: 144)
+        )
+        measuredCore.cadenceBaselineSPM = 148
+        measuredCore.state = .tracking
+        for sec in 1...90 {
+            _ = measuredCore.ingest(
+                makeTick(second: sec, hr: 140.0, speed: 3.0, power: 200.0, cadence: 144.0),
+                totalDistanceMeters: Double(sec) * 3.0
+            )
+        }
+        let measuredDebrief = measuredCore.buildRunDebrief(elapsedSeconds: 90, totalDistanceMeters: 270.0, useMetricSystem: true)
+        #expect(measuredDebrief.formInsightBullet == "Held steady 144 SPM turnover across the run.")
+
+        // 2. PK 93 case: cadence drops briefly at km 3 (144.8 -> 136) then rises afterward (147.9) -> must NOT emit "until kilometer 3"
+        let riseIntent = PacingSessionIntent(
+            targetPaceSecondsPerKm: 330,
+            intent: .steady,
+            subjectiveDistress: false,
+            validForDay: "2026-11-19",
+            targetCadenceSPM: 145
+        )
+        var riseCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: riseIntent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase, cadenceFloorSPM: 144)
+        )
+        riseCore.state = .tracking
+
+        // Pre-drop steady at 144.8 SPM (60 ticks, 2500m)
+        for sec in 1...60 {
+            let dist = Double(sec) * 40.0
+            _ = riseCore.ingest(
+                makeTick(second: sec, hr: 140.0, speed: 3.0, power: 200.0, cadence: 144.8),
+                totalDistanceMeters: dist
+            )
+        }
+        #expect(riseCore.hasEstablishedSolidCadence == true)
+
+        // Brief drop to 135 SPM around km 3 (3000m) until solidCadenceUntilDistanceMeters stamps
+        var tickSec = 61
+        while riseCore.solidCadenceUntilDistanceMeters == nil && tickSec < 150 {
+            _ = riseCore.ingest(
+                makeTick(second: tickSec, hr: 142.0, speed: 3.0, power: 200.0, cadence: 135.0),
+                totalDistanceMeters: 3000.0
+            )
+            tickSec += 1
+        }
+        #expect(riseCore.solidCadenceUntilDistanceMeters == 3000.0)
+
+        // Cadence rises afterward to 147.9 SPM for 90 ticks
+        for offset in 0..<90 {
+            _ = riseCore.ingest(
+                makeTick(second: tickSec + offset, hr: 142.0, speed: 3.0, power: 200.0, cadence: 147.9),
+                totalDistanceMeters: 3000.0 + Double(offset) * 3.0
+            )
+        }
+        #expect(riseCore.postCadenceDropCount >= 15)
+        let riseDebrief = riseCore.buildRunDebrief(elapsedSeconds: Double(tickSec + 90), totalDistanceMeters: 4000.0, useMetricSystem: true)
+        #expect(!riseDebrief.formInsightBullet.contains("until kilometer 3"))
+        #expect(riseDebrief.formInsightBullet.hasPrefix("Held steady "))
+        #expect(riseDebrief.formInsightBullet.hasSuffix(" SPM turnover across the run."))
+
+        // 3. Running well below calibrated floor (143 vs 154) emits "Averaged 143 SPM turnover (floor 154 SPM)."
+        let plan = try #require(
+            SessionPlanCore.makePlan(
+                primer: nil,
+                mainRun: MainRunPlanInput(title: "Zone 2 Base", durationMinutes: 20, intensityZone: .zone2Base, targetCadenceSPM: 154),
+                profile: standardProfile
+            )
+        )
+        let belowFloorIntent = PacingSessionIntent(
+            targetPaceSecondsPerKm: 330,
+            intent: .easyAerobic,
+            subjectiveDistress: false,
+            validForDay: "2026-11-19",
+            readinessHint: WatchReadinessHint(daysSinceLastRun: 2, calibratedCadenceFloorSPM: 154, isClearedForQuality: true),
+            sessionPlan: plan
+        )
+        var belowFloorCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: belowFloorIntent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase)
+        )
+        #expect(belowFloorCore.configuration.cadenceFloorSPM == 154)
+
+        for sec in 1...120 {
+            _ = belowFloorCore.ingest(
+                makeTick(second: sec, hr: 138.0, speed: 3.0, power: 190.0, cadence: 143.0),
+                totalDistanceMeters: Double(sec) * 3.0
+            )
+        }
+        #expect(belowFloorCore.solidCadenceUntilDistanceMeters == nil)
+        #expect(belowFloorCore.runningCadenceSampleCount == 120)
+        let belowFloorDebrief = belowFloorCore.buildRunDebrief(elapsedSeconds: 120.0, totalDistanceMeters: 360.0, useMetricSystem: true)
+        #expect(belowFloorDebrief.formInsightBullet == "Averaged 143 SPM turnover (floor 154 SPM).")
+    }
+
+    @Test("WatchRunDebrief: combined warmup/cooldown session unifies averageCadenceFormatted and formInsightBullet on working running cadence")
+    func testWatchRunDebriefUnifiedRunningCadence() {
+        var core = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: standardIntent,
+            location: .indoor,
+            configuration: .forWatchCompanion(intent: .adaptiveBase)
+        )
+        core.cadenceSampleCount = 2706
+        core.totalCadenceSum = 2706.0 * 134.0
+        core.runningCadenceSampleCount = 2000
+        core.runningCadenceSum = 2000.0 * 153.0
+        core.mainRunCadenceCount = 1590
+        core.mainRunCadenceSum = 1590.0 * 153.0
+
+        let debrief = core.buildRunDebrief(elapsedSeconds: 2706.0, totalDistanceMeters: 5750.0, useMetricSystem: true)
+        #expect(debrief.averageCadenceFormatted == "153 SPM")
+        #expect(debrief.formInsightBullet == "Held steady 153 SPM turnover across the run.")
     }
 }

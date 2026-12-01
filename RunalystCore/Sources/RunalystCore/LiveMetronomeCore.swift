@@ -35,8 +35,8 @@ public struct SteppedMetronomeRamp: Sendable, Equatable {
     public static let stepIncrementSPM: Int = 3
     public static let stepHoldSeconds: TimeInterval = 10.0
     public static let lockToleranceSPM: Int = 2
-    public static let burstMaxDurationSeconds: TimeInterval = 20.0
-    public static let earlyLockExitSeconds: TimeInterval = 5.0
+    public static let burstMaxDurationSeconds: TimeInterval = 45.0
+    public static let earlyLockExitSeconds: TimeInterval = 12.0
     public static let checkpointCooldownSeconds: TimeInterval = 240.0
     public static let effortPulseIntervalSeconds: TimeInterval = 3.5
 

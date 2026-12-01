@@ -34,6 +34,8 @@ final class LiveActivityManager {
     @ObservationIgnored private var lastUpdatedLapNumber: Int?
     @ObservationIgnored private var lastUpdatedDisplayMode: LiveActivityDisplayMode?
     @ObservationIgnored private var lastUpdatedIsWatchReachable: Bool?
+    @ObservationIgnored private var lastUpdatedSegmentTitle: String?
+    @ObservationIgnored private var lastUpdatedSegmentIndexLabel: String?
     @ObservationIgnored private var pendingCoalescedTask: Task<Void, Never>?
     @ObservationIgnored private var hasPostedStartNotificationForCurrentRun = false
     private static let startNotificationID = "runalyst.liveActivity.startPrompt"
@@ -209,7 +211,10 @@ final class LiveActivityManager {
         let contentState = RunalystTrackActivityAttributes.ContentState(
             snapshot: snapshot,
             displayMode: mode,
-            isWatchReachable: isWatchReachable
+            isWatchReachable: isWatchReachable,
+            segmentTitle: snapshot.segmentTitle,
+            segmentIndexLabel: snapshot.segmentIndexLabel,
+            segmentRemainingSeconds: snapshot.segmentRemainingSeconds
         )
         let content = ActivityContent(
             state: contentState,
@@ -228,6 +233,8 @@ final class LiveActivityManager {
             self.lastUpdatedLapNumber = snapshot.trackSnapshot?.lapNumber
             self.lastUpdatedDisplayMode = mode
             self.lastUpdatedIsWatchReachable = isWatchReachable
+            self.lastUpdatedSegmentTitle = snapshot.segmentTitle
+            self.lastUpdatedSegmentIndexLabel = snapshot.segmentIndexLabel
             self.hasPostedStartNotificationForCurrentRun = true
             clearStartNotification()
         } catch {
@@ -246,10 +253,12 @@ final class LiveActivityManager {
         let lapChanged = lastUpdatedLapNumber != snapshot.trackSnapshot?.lapNumber
         let modeChanged = lastUpdatedDisplayMode != mode
         let reachabilityChanged = lastUpdatedIsWatchReachable != isWatchReachable
+        let segmentChanged = lastUpdatedSegmentTitle != snapshot.segmentTitle
+            || lastUpdatedSegmentIndexLabel != snapshot.segmentIndexLabel
         let timeSinceLast = now - lastUpdateTime
         let timeExpired = timeSinceLast >= 2.0
 
-        if forceImmediate || phaseChanged || lapChanged || modeChanged || reachabilityChanged || timeExpired {
+        if forceImmediate || phaseChanged || lapChanged || modeChanged || reachabilityChanged || segmentChanged || timeExpired {
             pendingCoalescedTask?.cancel()
             pendingCoalescedTask = nil
             pushUpdate(snapshot: snapshot, displayMode: mode, isWatchReachable: isWatchReachable)
@@ -288,11 +297,16 @@ final class LiveActivityManager {
         self.lastUpdatedLapNumber = snapshot.trackSnapshot?.lapNumber
         self.lastUpdatedDisplayMode = displayMode
         self.lastUpdatedIsWatchReachable = isWatchReachable
+        self.lastUpdatedSegmentTitle = snapshot.segmentTitle
+        self.lastUpdatedSegmentIndexLabel = snapshot.segmentIndexLabel
 
         let contentState = RunalystTrackActivityAttributes.ContentState(
             snapshot: snapshot,
             displayMode: displayMode,
-            isWatchReachable: isWatchReachable
+            isWatchReachable: isWatchReachable,
+            segmentTitle: snapshot.segmentTitle,
+            segmentIndexLabel: snapshot.segmentIndexLabel,
+            segmentRemainingSeconds: snapshot.segmentRemainingSeconds
         )
         let content = ActivityContent(
             state: contentState,
@@ -317,7 +331,10 @@ final class LiveActivityManager {
         let contentState = RunalystTrackActivityAttributes.ContentState(
             snapshot: snapshot,
             displayMode: mode,
-            isWatchReachable: isWatchReachable
+            isWatchReachable: isWatchReachable,
+            segmentTitle: snapshot.segmentTitle,
+            segmentIndexLabel: snapshot.segmentIndexLabel,
+            segmentRemainingSeconds: snapshot.segmentRemainingSeconds
         )
         let finalContent = ActivityContent(
             state: contentState,
@@ -354,6 +371,11 @@ final class LiveActivityManager {
     // MARK: - Local Notification Fallback
 
     private func postOneTapStartNotificationIfNeeded(for snapshot: WatchLiveRunSnapshot) {
+        #if DEBUG
+        if WindTunnelPhoneDriver.isActive {
+            return
+        }
+        #endif
         guard !hasPostedStartNotificationForCurrentRun else { return }
         hasPostedStartNotificationForCurrentRun = true
 
@@ -370,9 +392,10 @@ final class LiveActivityManager {
                 return
             }
 
+            let copy = Self.startNotificationCopy(for: snapshot)
             let content = UNMutableNotificationContent()
-            content.title = "Run Started on Apple Watch"
-            content.body = "Tap to show live pacing & 400m track on your Lock Screen."
+            content.title = copy.title
+            content.body = copy.body
             content.sound = .default
 
             let request = UNNotificationRequest(
@@ -388,5 +411,12 @@ final class LiveActivityManager {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.startNotificationID])
         center.removeDeliveredNotifications(withIdentifiers: [Self.startNotificationID])
+    }
+
+    static func startNotificationCopy(for snapshot: WatchLiveRunSnapshot) -> (title: String, body: String) {
+        let rawName = snapshot.prescribedDrillTitle ?? snapshot.runIntent.title
+        let sessionName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = sessionName.isEmpty ? "Your session is in progress." : "\(sessionName) is in progress."
+        return (title: "Session Started", body: body)
     }
 }
