@@ -306,8 +306,15 @@ struct AdaptivePacingCadenceTests {
         let splitEvent = PacingEvent.splitMilestone(splitIndex: 5, splitPaceSecondsPerKm: 285)
         let splitSpec = splitEvent.feedbackSpec
         #expect(splitSpec.haptic == .success)
-        #expect(splitSpec.voiceCueText == "Kilometer 5, 4:45.")
+        #expect(splitSpec.voiceCueText == "Kilometer 5, 4 minutes 45.")
         #expect(splitSpec.accentToken == .electricBlue)
+
+        let exactEightMinSplit = PacingEvent.splitMilestone(splitIndex: 1, splitPaceSecondsPerKm: 480)
+        #expect(exactEightMinSplit.feedbackSpec.voiceCueText == "Kilometer 1, 8 minutes.")
+        let imperialExactSplit = exactEightMinSplit.feedbackSpec(useMetricSystem: false)
+        #expect(imperialExactSplit.voiceCueText == "Mile 1, 8 minutes.")
+        #expect(AdaptivePacingCore.formatSpokenDuration(61) == "1 minute 1")
+        #expect(AdaptivePacingCore.formatSpokenDuration(45) == "45 seconds")
     }
 
     @Test("PacingDisplayState exposes formatted and numerical cadence")

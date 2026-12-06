@@ -41,9 +41,9 @@ public enum ACWRZone: String, Sendable, Codable, Equatable, CaseIterable {
     case low
     /// 0.8 <= ACWR <= 1.3: Optimal sweet spot; progressive overload without excessive injury risk.
     case optimal
-    /// 1.3 < ACWR <= 1.4: Elevated training load; monitor biomechanics and turnover closely.
+    /// 1.3 < ACWR <= 1.5: Elevated training load; monitor biomechanics and turnover closely.
     case elevated
-    /// ACWR > 1.4: High injury risk spike; triggers mandatory safety recovery override.
+    /// ACWR > 1.5: High injury risk spike; triggers mandatory safety recovery override.
     case spike
 
     public var isOverloadSpike: Bool {
@@ -106,7 +106,7 @@ public enum BanisterReadinessCore {
 
     public static let acuteWindowDays = 7
     public static let chronicWindowDays = 28
-    public static let acwrSpikeThreshold = 1.4
+    public static let acwrSpikeThreshold = 1.5
     public static let minimumHistorySpanDays = 14
     public static let minimumChronicRuns = 4
 
@@ -116,7 +116,7 @@ public enum BanisterReadinessCore {
             return .low
         } else if acwr <= 1.3 {
             return .optimal
-        } else if acwr <= 1.4 {
+        } else if acwr <= acwrSpikeThreshold {
             return .elevated
         } else {
             return .spike
@@ -153,10 +153,15 @@ public enum BanisterReadinessCore {
 
         let acuteSessions = window.filter { $0.date >= acuteCutoff }
         let acuteLoad = acuteSessions.map(\.trainingLoad).reduce(0.0, +)
-        let chronicWeeklyLoad = window.map(\.trainingLoad).reduce(0.0, +) / (Double(chronicWindowDays) / 7.0)
 
         let oldestDate = window.last?.date ?? now
         let historySpanDays = now.timeIntervalSince(oldestDate) / dayInterval
+        let hasHistoryBeforeChronicWindow = sessions.contains { $0.date < chronicCutoff }
+        let chronicWeeksDenominator = hasHistoryBeforeChronicWindow
+            ? (Double(chronicWindowDays) / 7.0)
+            : max(2.0, min(4.0, historySpanDays / 7.0))
+        let chronicWeeklyLoad = window.map(\.trainingLoad).reduce(0.0, +) / chronicWeeksDenominator
+
         let hasChronicHistory = historySpanDays >= Double(minimumHistorySpanDays)
             && window.count >= minimumChronicRuns
             && chronicWeeklyLoad > 0.0
@@ -171,7 +176,7 @@ public enum BanisterReadinessCore {
     }
 
     /// The Deterministic Safety Gate:
-    /// When fatigue, an ACWR spike (> 1.4), cardiac decoupling, or subjective distress is active,
+    /// When fatigue, an ACWR spike (> 1.5), cardiac decoupling, or subjective distress is active,
     /// Swift strictly strips any stated race goals and injects a mandatory EasyAerobicRecovery directive.
     public static func evaluateSafetyGate(
         sessions: [WorkloadSession],
@@ -198,7 +203,7 @@ public enum BanisterReadinessCore {
             )
         }
 
-        // Safety Trigger 2: ACWR overload spike (> 1.4)
+        // Safety Trigger 2: ACWR overload spike (> 1.5)
         if let ratio = acwr, ratio > acwrSpikeThreshold {
             let reason = "ACWR workload spike detected (\(String(format: "%.2f", ratio)) > \(acwrSpikeThreshold)). Mandatory aerobic recovery required."
             let directive = RunDirective.easyAerobicRecovery(pacingBand: .zone1Recovery, maxDurationMinutes: 35.0)
@@ -213,8 +218,8 @@ public enum BanisterReadinessCore {
             )
         }
 
-        // Safety Trigger 3: Physiological cardiac fatigue decoupling (slower pace with higher heart rate)
-        if let paceDiff = paceDeltaVsBaseline, let hrDelta = hrDeltaVsBaseline, paceDiff < 0 && hrDelta > 0 {
+        // Safety Trigger 3: Physiological cardiac fatigue decoupling (meaningfully slower pace with elevated heart rate)
+        if let paceDiff = paceDeltaVsBaseline, let hrDelta = hrDeltaVsBaseline, paceDiff <= -10.0 && hrDelta >= 4.0 {
             let reason = "Physiological cardiac strain decoupling: slower pace accompanied by elevated heart rate. Safety overrides race goal."
             let directive = RunDirective.easyAerobicRecovery(pacingBand: .zone1Recovery, maxDurationMinutes: 30.0)
             return BanisterReadinessReport(
@@ -304,10 +309,10 @@ public enum BanisterReadinessCore {
         }
         let trailingWeeklyActiveDays = !uniqueTrailingDays.isEmpty ? (Double(uniqueTrailingDays.count) / 4.0) : 3.5
 
-        // 3. 48-Hour Volume (Includes all runs banked across trailing 2 calendar days leading into today)
+        // 3. 48-Hour Volume (Includes main runs banked across trailing 2 calendar days leading into today, excluding short primers)
         let startOfToday = calendar.startOfDay(for: now)
         let cutoff48h = calendar.date(byAdding: .day, value: -2, to: startOfToday) ?? now.addingTimeInterval(-48 * 3600)
-        let runs48h = samples.filter { $0.date <= now && $0.date >= cutoff48h }
+        let runs48h = mainRuns.filter { $0.date >= cutoff48h }
         let last48hDurationMinutes = runs48h.map { $0.durationSeconds / 60.0 }.reduce(0, +)
 
         let hasChronicHistoryPriorTo48h = trailingRuns.contains(where: { $0.date < cutoff48h })
@@ -398,7 +403,7 @@ public enum BanisterReadinessCore {
         if streak >= maxDays {
             recommendRest = true
             reason = "You've completed \(streak) consecutive days of running. A scheduled rest day allows muscle and tendon rebuilding before your next run toward \(trainingGoal)."
-        } else if volumeRatio48h >= compressionThreshold && last48hDurationMinutes >= 60.0 {
+        } else if runs48h.count >= 2 && volumeRatio48h >= compressionThreshold && last48hDurationMinutes >= 60.0 {
             recommendRest = true
             let pct = Int(round(volumeRatio48h * 100))
             let mins48 = Int(round(last48hDurationMinutes))

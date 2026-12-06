@@ -291,26 +291,35 @@ public enum FramboiseCore {
         return (earlyCadence - lateCadence) >= 4.0
     }
 
-    /// Detects cardiac drift (HR upward decoupling at steady pace or high positive pace/HR drift).
-    public static func detectCardiacDrift(buckets: [TelemetryBucket], paceSlope: Double) -> Bool {
-        if paceSlope > 0.225 {
-            return true
-        }
+    /// Detects cardiac drift (HR upward decoupling >= 12 BPM outdoors / >= 15 BPM indoors at steady or decelerating pace).
+    public static func detectCardiacDrift(
+        buckets: [TelemetryBucket],
+        paceSlope: Double,
+        isIndoor: Bool = false,
+        isIntervalOrTempo: Bool = false
+    ) -> Bool {
+        guard !isIntervalOrTempo else { return false }
         let running = buckets.filter { $0.heartRateBPM > 60.0 && $0.paceSecondsPerKm > 0 }
         guard running.count >= 8 else { return false }
-        let splitIndex = running.count / 3
-        let firstThird = running[0..<splitIndex]
-        let lastThird = running[(running.count - splitIndex)...]
-        guard !firstThird.isEmpty && !lastThird.isEmpty else { return false }
 
-        let earlyHR = firstThird.map(\.heartRateBPM).reduce(0.0, +) / Double(firstThird.count)
-        let lateHR = lastThird.map(\.heartRateBPM).reduce(0.0, +) / Double(lastThird.count)
-        let earlyPace = firstThird.map(\.paceSecondsPerKm).reduce(0.0, +) / Double(firstThird.count)
-        let latePace = lastThird.map(\.paceSecondsPerKm).reduce(0.0, +) / Double(lastThird.count)
+        let skipCount = max(1, Int((Double(running.count) * 0.20).rounded(.down)))
+        let remaining = Array(running.dropFirst(skipCount))
+        let halfCount = remaining.count / 2
+        guard halfCount >= 2 else { return false }
 
-        let paceRatio = earlyPace > 0 ? (latePace / earlyPace) : 1.0
-        // HR increased by >= 6 BPM while pace stayed roughly steady (within 8%)
-        return (lateHR - earlyHR) >= 6.0 && paceRatio >= 0.92 && paceRatio <= 1.08
+        let firstHalf = remaining.prefix(halfCount)
+        let secondHalf = remaining.suffix(halfCount)
+
+        let earlyHR = firstHalf.map(\.heartRateBPM).reduce(0.0, +) / Double(halfCount)
+        let lateHR = secondHalf.map(\.heartRateBPM).reduce(0.0, +) / Double(halfCount)
+        let earlyPace = firstHalf.map(\.paceSecondsPerKm).reduce(0.0, +) / Double(halfCount)
+        let latePace = secondHalf.map(\.paceSecondsPerKm).reduce(0.0, +) / Double(halfCount)
+
+        let paceDelta = latePace - earlyPace
+        let hrRise = lateHR - earlyHR
+        let threshold = isIndoor ? 15.0 : 12.0
+
+        return hrRise >= threshold && paceDelta >= -5.0 && paceDelta <= 25.0
     }
 
     /// Generates diagnostic telemetry tags based on biomechanical and physiological markers.
@@ -319,7 +328,8 @@ public enum FramboiseCore {
         slope: Double,
         deadStopsCount: Int,
         buckets: [TelemetryBucket] = [],
-        isIndoor: Bool = false
+        isIndoor: Bool = false,
+        isIntervalOrTempo: Bool = false
     ) -> [String] {
         var tags: [String] = []
 
@@ -340,7 +350,12 @@ public enum FramboiseCore {
         if detectCadenceFade(buckets: buckets) {
             tags.append("cadenceFade")
         }
-        if detectCardiacDrift(buckets: buckets, paceSlope: slope) {
+        if detectCardiacDrift(
+            buckets: buckets,
+            paceSlope: slope,
+            isIndoor: isIndoor,
+            isIntervalOrTempo: isIntervalOrTempo
+        ) {
             tags.append("cardiacDrift")
         }
 
@@ -491,12 +506,20 @@ public enum FramboiseCore {
         let cadenceSlope = trimmedCadences.count > 1 ? calculateCadenceSlope(bucketCadences: trimmedCadences) : nil
         let percentZone4 = calculatePercentZone4(bucketHRs: trimmedHRs, maxHR: maxHR)
 
+        let lowerClass = detectedClassification.lowercased()
+        let isIntervalOrTempo = lowerClass.contains("interval")
+            || lowerClass.contains("tempo")
+            || lowerClass.contains("fartlek")
+            || lowerClass.contains("pyramid")
+            || lowerClass.contains("hill")
+
         let tags = generateFramboiseTags(
             cv: paceCV,
             slope: paceSlope,
             deadStopsCount: deadStopsCount,
             buckets: trimmed,
-            isIndoor: isIndoor
+            isIndoor: isIndoor,
+            isIntervalOrTempo: isIntervalOrTempo
         )
 
         return WorkingStats(

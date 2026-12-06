@@ -218,14 +218,16 @@ actor FramboiseEngine {
         slope: Double,
         deadStopsCount: Int,
         buckets: [BucketData] = [],
-        isIndoor: Bool = false
+        isIndoor: Bool = false,
+        isIntervalOrTempo: Bool = false
     ) -> [String] {
         FramboiseCore.generateFramboiseTags(
             cv: cv,
             slope: slope,
             deadStopsCount: deadStopsCount,
             buckets: buckets.map { $0.toTelemetryBucket() },
-            isIndoor: isIndoor
+            isIndoor: isIndoor,
+            isIntervalOrTempo: isIntervalOrTempo
         )
     }
 
@@ -235,8 +237,18 @@ actor FramboiseEngine {
     }
 
     /// Detects cardiac drift.
-    func detectCardiacDrift(buckets: [BucketData], paceSlope: Double) -> Bool {
-        FramboiseCore.detectCardiacDrift(buckets: buckets.map { $0.toTelemetryBucket() }, paceSlope: paceSlope)
+    func detectCardiacDrift(
+        buckets: [BucketData],
+        paceSlope: Double,
+        isIndoor: Bool = false,
+        isIntervalOrTempo: Bool = false
+    ) -> Bool {
+        FramboiseCore.detectCardiacDrift(
+            buckets: buckets.map { $0.toTelemetryBucket() },
+            paceSlope: paceSlope,
+            isIndoor: isIndoor,
+            isIntervalOrTempo: isIntervalOrTempo
+        )
     }
 
     // MARK: - Distance Splits

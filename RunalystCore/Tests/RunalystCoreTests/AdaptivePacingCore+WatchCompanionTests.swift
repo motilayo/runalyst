@@ -256,13 +256,13 @@ struct AdaptivePacingCoreWatchCompanionTests {
         let metricSpec = completeEvent.feedbackSpec(useMetricSystem: true)
         #expect(metricSpec.haptic == .success)
         #expect(metricSpec.accentToken == .electricBlue)
-        #expect(metricSpec.voiceCueText == "Target 5:00.")
+        #expect(metricSpec.voiceCueText == "Target 5 minutes.")
 
-        // Imperial voice cue (300 s/km * 1.609344 = 482.8 -> 483 s/mi = 8:03)
+        // Imperial voice cue (300 s/km * 1.609344 = 482.8 -> 483 s/mi = 8 minutes 3)
         let imperialSpec = completeEvent.feedbackSpec(useMetricSystem: false)
         #expect(imperialSpec.haptic == .success)
         #expect(imperialSpec.accentToken == .electricBlue)
-        #expect(imperialSpec.voiceCueText == "Target 8:03.")
+        #expect(imperialSpec.voiceCueText == "Target 8 minutes 3.")
 
         // Post-calibration display state at tick 301
         let res301 = core.ingest(makeTick(second: 301))

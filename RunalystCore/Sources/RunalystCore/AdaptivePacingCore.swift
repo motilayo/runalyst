@@ -174,6 +174,8 @@ public enum PacingEvent: Sendable, Equatable {
     case splitMilestone(splitIndex: Int, splitPaceSecondsPerKm: Int)
     case adaptiveBlockChanged(AdaptiveBlockState)
     case stepTransition(title: String, targetCadenceSPM: Int?)
+    case stepSlowDownWarning(secondsRemaining: Int)
+    case stepReadyWarning(nextTitle: String, secondsRemaining: Int)
     case segmentTransition(fromTitle: String, toTitle: String, toDurationMinutes: Int, hrCeilingBPM: Int?)
     case sessionPlanComplete(title: String)
 }
@@ -811,6 +813,20 @@ public struct AdaptivePacingCore: Sendable {
         let secs = clamped % 60
         let secsStr = secs < 10 ? "0\(secs)" : "\(secs)"
         return "\(mins):\(secsStr)"
+    }
+
+    public static func formatSpokenDuration(_ totalSeconds: Int) -> String {
+        guard totalSeconds > 0 else { return "0 seconds" }
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        if minutes == 0 {
+            return "\(seconds) \(seconds == 1 ? "second" : "seconds")"
+        }
+        let minuteUnit = (minutes == 1) ? "minute" : "minutes"
+        if seconds == 0 {
+            return "\(minutes) \(minuteUnit)"
+        }
+        return "\(minutes) \(minuteUnit) \(seconds)"
     }
 
     internal func evaluateDeviation(target: Int?, current: Int?) -> PaceDeviation {

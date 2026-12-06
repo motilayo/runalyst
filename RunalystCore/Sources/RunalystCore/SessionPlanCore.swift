@@ -370,6 +370,52 @@ public enum SessionPlanCore {
         )
     }
 
+    /// Rebuilds drill (`role == .primer`) steps to match a runtime `PacingLocation` override
+    /// (for example, toggling Indoor/Outdoor on Apple Watch) while keeping non-primer segments intact.
+    public static func adaptingLocation(_ plan: SessionPlan, to location: PacingLocation) -> SessionPlan {
+        let isIndoor = (location == .indoor)
+        let adaptedSegments = plan.segments.map { segment -> PrescribedSegment in
+            guard segment.role == .primer else { return segment }
+            let scheduleKey = resolveScheduleIdentifier(drillId: segment.drillId, title: segment.title)
+            if !isHeartRateTargetedDrill(scheduleKey), !segment.steps.isEmpty {
+                let alreadyHasRamp = segment.steps.contains { $0.label == "Ramp Up" }
+                if alreadyHasRamp == isIndoor {
+                    return segment
+                }
+            }
+
+            let workCadence = segment.targetCadenceSPM
+                ?? segment.steps.first(where: { $0.targetCadenceSPM != nil })?.targetCadenceSPM
+            let durationMinutes = max(1, Int((Double(segment.durationSeconds) / 60.0).rounded()))
+            let primerInput = PrimerPlanInput(
+                title: segment.title,
+                drillId: segment.drillId,
+                durationMinutes: durationMinutes,
+                targetCadenceSPM: workCadence,
+                targetCadenceBand: segment.targetCadenceBand,
+                readinessState: "productive"
+            )
+            guard let rebuilt = buildPrimerSegment(from: primerInput, profile: nil, isIndoor: isIndoor) else {
+                return segment
+            }
+            return PrescribedSegment(
+                id: segment.id,
+                title: segment.title,
+                role: segment.role,
+                drillId: segment.drillId ?? rebuilt.drillId,
+                durationSeconds: rebuilt.durationSeconds,
+                steps: rebuilt.steps,
+                targetCadenceSPM: workCadence,
+                paceBandLowerSecPerKm: segment.paceBandLowerSecPerKm,
+                paceBandUpperSecPerKm: segment.paceBandUpperSecPerKm,
+                hrCeilingBPM: segment.hrCeilingBPM,
+                zoneLabel: segment.zoneLabel,
+                targetCadenceBand: segment.targetCadenceBand ?? rebuilt.targetCadenceBand
+            )
+        }
+        return SessionPlan(segments: adaptedSegments)
+    }
+
     // MARK: - Formatting & Resolution Helpers
 
     /// Formats ordered segments into a compact summary string (e.g. `"7m Cadence Pyramids → 20m Zone 1 Recovery"`).

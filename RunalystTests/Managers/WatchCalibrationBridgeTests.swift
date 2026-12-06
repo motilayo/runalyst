@@ -573,18 +573,18 @@ final class WatchCalibrationBridgeTests: XCTestCase {
 
         XCTAssertEqual(plan.segments.count, 2)
         XCTAssertEqual(plan.segments[0].role, .primer)
-        XCTAssertEqual(plan.segments[0].title, "Cadence Pyramids")
-        XCTAssertEqual(plan.segments[0].durationSeconds, 420)
-        XCTAssertEqual(plan.segments[0].steps.count, 6)
+        XCTAssertEqual(plan.segments[0].title, "Strides")
+        XCTAssertEqual(plan.segments[0].durationSeconds, 900)
+        XCTAssertEqual(plan.segments[0].steps.count, 14)
 
         XCTAssertEqual(plan.segments[1].role, .mainRun)
-        XCTAssertEqual(plan.segments[1].title, "Zone 1 Active Recovery Flush")
-        XCTAssertEqual(plan.segments[1].durationSeconds, 1200)
-        XCTAssertEqual(plan.segments[1].paceBandLowerSecPerKm, 420.0)
-        XCTAssertEqual(plan.segments[1].paceBandUpperSecPerKm, 450.0)
-        // 192.0 * 0.72 = 138.24 -> 138 BPM
-        XCTAssertEqual(plan.segments[1].hrCeilingBPM, 138)
-        XCTAssertEqual(plan.segments[1].zoneLabel, "Z1 <= 138")
+        XCTAssertEqual(plan.segments[1].title, "Zone 2 Easy Aerobic Base")
+        XCTAssertEqual(plan.segments[1].durationSeconds, 1800)
+        XCTAssertEqual(plan.segments[1].paceBandLowerSecPerKm, 390.0)
+        XCTAssertEqual(plan.segments[1].paceBandUpperSecPerKm, 410.0)
+        // 192.0 * 0.78 = 149.76 -> 150 BPM
+        XCTAssertEqual(plan.segments[1].hrCeilingBPM, 150)
+        XCTAssertEqual(plan.segments[1].zoneLabel, "Z2 <= 150")
 
         bridge.updateRecentWalkingMeters(4200.0)
         XCTAssertEqual(bridge.lastPublishedContext?.intent.sessionPlan, plan)
@@ -707,11 +707,11 @@ final class WatchCalibrationBridgeTests: XCTestCase {
         }
         XCTAssertEqual(plan.segments.count, 2)
         XCTAssertEqual(plan.segments[0].role, .primer)
-        XCTAssertEqual(plan.segments[0].title, "Cadence Pyramids")
+        XCTAssertEqual(plan.segments[0].title, "Strides")
         XCTAssertEqual(plan.segments[1].role, .mainRun)
-        XCTAssertEqual(plan.segments[1].title, "Zone 1 Active Recovery Flush")
-        XCTAssertEqual(plan.segments[1].hrCeilingBPM, 138)
-        XCTAssertEqual(plan.segments[1].zoneLabel, "Z1 <= 138")
+        XCTAssertEqual(plan.segments[1].title, "Zone 2 Easy Aerobic Base")
+        XCTAssertEqual(plan.segments[1].hrCeilingBPM, 150)
+        XCTAssertEqual(plan.segments[1].zoneLabel, "Z2 <= 150")
     }
 
     func testStartTodaySessionDoesNotLaunchOnCompletedTodayOrRestDay() async {

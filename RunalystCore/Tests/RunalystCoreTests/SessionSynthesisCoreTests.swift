@@ -588,7 +588,7 @@ struct SessionSynthesisCoreTests {
         #expect(weekly.count == 2)
         #expect(weekly.minutes == 90.0)
 
-        // 3. cumulativeDailyLoad
+        // 3. cumulativeDailyLoad (v3 thresholds: >= 4500s or >= 0.35 Z4)
         let morningRun = SynthesisRunSample(
             date: now.addingTimeInterval(-3600 * 8),
             durationSeconds: 1500, // 25 min
@@ -613,7 +613,45 @@ struct SessionSynthesisCoreTests {
         #expect(doubleLoad.runCount == 2)
         #expect(doubleLoad.totalDurationSeconds == 3000.0)
         #expect(doubleLoad.maxPercentZone4 == 0.15)
-        #expect(doubleLoad.hasHighIntensityOrLongDuration)
+        #expect(doubleLoad.hasHighIntensityOrLongDuration == false)
+
+        let longDayRun1 = SynthesisRunSample(
+            date: now.addingTimeInterval(-3600 * 8),
+            durationSeconds: 2250,
+            distanceMeters: 6500,
+            workingAvgPaceSecPerKm: 345,
+            workingAvgCadenceSPM: 160,
+            workingAvgHeartRateBPM: 145,
+            percentZone4: 0.20,
+            detectedType: "Easy Run"
+        )
+        let longDayRun2 = SynthesisRunSample(
+            date: now.addingTimeInterval(-3600 * 2),
+            durationSeconds: 2250, // total 75 min = 4500s
+            distanceMeters: 6500,
+            workingAvgPaceSecPerKm: 345,
+            workingAvgCadenceSPM: 160,
+            workingAvgHeartRateBPM: 148,
+            percentZone4: 0.20,
+            detectedType: "Easy Run"
+        )
+        let longLoad = SessionSynthesisCore.cumulativeDailyLoad(runsOnDay: [longDayRun1, longDayRun2])
+        #expect(longLoad.totalDurationSeconds == 4500.0)
+        #expect(longLoad.hasHighIntensityOrLongDuration)
+
+        let thresholdRun = SynthesisRunSample(
+            date: now.addingTimeInterval(-3600 * 3),
+            durationSeconds: 2400,
+            distanceMeters: 7000,
+            workingAvgPaceSecPerKm: 340,
+            workingAvgCadenceSPM: 164,
+            workingAvgHeartRateBPM: 162,
+            percentZone4: 0.35,
+            detectedType: "Steady Effort"
+        )
+        let thresholdLoad = SessionSynthesisCore.cumulativeDailyLoad(runsOnDay: [thresholdRun])
+        #expect(thresholdLoad.maxPercentZone4 == 0.35)
+        #expect(thresholdLoad.hasHighIntensityOrLongDuration)
 
         // 4. recentBoundedDriftRun
         let driftCandidate = SynthesisRunSample(
@@ -1647,5 +1685,210 @@ struct SessionSynthesisCoreTests {
         // Strain downgrade gate catches .easeUp even when readiness text is productive (e.g. ACWR = 1.32 < 1.40)
         #expect(SessionSynthesisCore.shouldDowngradeForStrain(readinessState: "productive", trajectoryVerdict: .easeUp, hadCardiacDrift: false, subjectiveDistress: false) == true)
         #expect(SessionSynthesisCore.shouldDowngradeForStrain(readinessState: "productive", trajectoryVerdict: .onTrack, hadCardiacDrift: false, subjectiveDistress: false) == false)
+    }
+
+    @Test("Progressive 10K synthesis: aerobic trajectory filtering, deload cadence, Z5 odd-week alternation, volume-gap stretch, and 15 km cap")
+    func testProgressive10KSynthesisUpgrades() {
+        var cal = Calendar(identifier: .iso8601)
+        cal.locale = Locale(identifier: .init("en_US_POSIX"))
+
+        // Choose a Saturday in an even ISO week (week 46) so Monday is odd week 47 and next Monday is even week 48
+        let evenSaturday = cal.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 9)) ?? Date(timeIntervalSince1970: 1_794_646_800)
+
+        // 1. Aerobic trajectory filtering ignores high-HR quality runs and minor -0.02 EF wobble
+        let mixedTrajectoryRuns: [SynthesisRunSample] = [
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 22), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 450, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 142, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.94),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 19), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 450, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 142, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.94),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 10), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 455, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 144, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.92),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 6), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 455, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 144, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.92),
+            // Recent high-HR Z4 session must not trip .easeUp when aerobic runs are stable
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 3), durationSeconds: 2400, distanceMeters: 6500, workingAvgPaceSecPerKm: 365, workingAvgCadenceSPM: 158, workingAvgHeartRateBPM: 170, percentZone4: 0.75, detectedType: "Tempo Run", efficiencyFactor: 0.96),
+            // 6th run in 30d guarantees .build phase
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 12), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 450, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 143, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.93)
+        ]
+        let assessment = SessionSynthesisCore.evaluate30DayTrajectory(from: mixedTrajectoryRuns, now: evenSaturday, calendar: cal)
+        #expect(assessment.verdict != .easeUp)
+
+        // Real aerobic -0.05 EF drop still triggers .easeUp
+        let regressedRuns: [SynthesisRunSample] = [
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 22), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 450, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 140, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.95),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 18), durationSeconds: 3000, distanceMeters: 6500, workingAvgPaceSecPerKm: 450, workingAvgCadenceSPM: 150, workingAvgHeartRateBPM: 140, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.95),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 6), durationSeconds: 3000, distanceMeters: 6000, workingAvgPaceSecPerKm: 480, workingAvgCadenceSPM: 148, workingAvgHeartRateBPM: 146, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.89),
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 2), durationSeconds: 3000, distanceMeters: 6000, workingAvgPaceSecPerKm: 480, workingAvgCadenceSPM: 148, workingAvgHeartRateBPM: 146, percentZone4: 0.0, detectedType: "Easy Run", efficiencyFactor: 0.89)
+        ]
+        #expect(SessionSynthesisCore.evaluate30DayTrajectory(from: regressedRuns, now: evenSaturday, calendar: cal).verdict == .easeUp)
+
+        // 2. Deload cadence band stays gentler (+2..+8) than normal quality (+4..+12)
+        #expect(SessionSynthesisCore.targetCadenceBand(for: .strides, isAcuteFatigue: false, isDeload: true, baseCadence: 160) == "162–168 SPM")
+
+        // 3. Odd vs Even ISO week 10K quality alternation in .build
+        let oddMonday = SessionHorizonCore.templateSpecForWeekday(
+            weekday: 2,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            phase: .build,
+            weekOfYear: 47
+        )
+        #expect(oddMonday.intensityZone == .zone5Interval)
+        #expect(oddMonday.title.contains("6x400m"))
+
+        let evenMonday = SessionHorizonCore.templateSpecForWeekday(
+            weekday: 2,
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            phase: .build,
+            weekOfYear: 48
+        )
+        #expect(evenMonday.intensityZone == .zone4Tempo)
+        #expect(evenMonday.title.contains("5x1 km"))
+
+        // 4. Volume-gap stretch (+5m on easy Z2 runs when volumeGapKm >= 3.0 and .stepItUp/.onTrack)
+        let context = AthleteSynthesisContext(
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            userHeightCm: 175.0,
+            now: evenSaturday,
+            calendar: cal
+        )
+        let horizon = SessionHorizonCore.synthesizeHorizon(
+            startDate: evenSaturday.addingTimeInterval(86400),
+            daysCount: 5,
+            runs: mixedTrajectoryRuns,
+            context: context
+        )
+        let tuesdayEasy = horizon.first { $0.dayLabel == "Tue" }
+        #expect(tuesdayEasy != nil)
+        #expect(tuesdayEasy?.spec.minutesLow == 35)
+        #expect(tuesdayEasy?.spec.minutesHigh == 40)
+
+        // 5. 10K progressive long run aligns with GoalBenchmarkCore 15.0 km cap
+        let longSamples = [
+            SynthesisRunSample(date: evenSaturday.addingTimeInterval(-86400 * 2), durationSeconds: 5400, distanceMeters: 14_500, workingAvgPaceSecPerKm: 372, workingAvgCadenceSPM: 158, workingAvgHeartRateBPM: 148, percentZone4: 0.05, detectedType: "Long Run")
+        ]
+        let capped10K = SessionHorizonCore.progressiveLongRunKm(
+            activeGoal: "10K Race",
+            phase: .build,
+            runs: longSamples,
+            now: evenSaturday,
+            calendar: cal
+        )
+        #expect(capped10K == 15.0)
+    }
+
+    @Test("SteadyStateSplitDrift supports half-vs-half comparison, indoor +3 BPM tolerance, and < 500m tail trimming")
+    func testSteadyStateSplitDriftHalfVsHalfIndoorAndTailTrim() {
+        // 1. Half-vs-half (>= 4 working splits after dropping split 0)
+        // Split 0: 128 BPM (cold start dropped)
+        // First half (splits 1, 2): mean HR = 140 BPM, mean pace = 360 s/km
+        // Second half (splits 3, 4): mean HR = 154 BPM (+14 BPM), mean pace = 365 s/km (+5 s/km)
+        let fiveSplits: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 128),
+            (pace: 360.0, hr: 139),
+            (pace: 360.0, hr: 141),
+            (pace: 364.0, hr: 153),
+            (pace: 366.0, hr: 155)
+        ]
+        let outdoorHalfDrift = SessionHorizonCore.evaluateSteadyStateSplitDrift(
+            splits: fiveSplits,
+            isIntervalOrTempo: false,
+            isIndoor: false
+        )
+        #expect(outdoorHalfDrift == 14)
+
+        // 2. Indoor +3 BPM tolerance: 12 BPM outdoor triggers, 12 BPM indoor is nil, 15 BPM indoor triggers
+        let twelveBpmSplits: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 130),
+            (pace: 360.0, hr: 140),
+            (pace: 362.0, hr: 152)
+        ]
+        #expect(SessionHorizonCore.evaluateSteadyStateSplitDrift(splits: twelveBpmSplits, isIntervalOrTempo: false, isIndoor: false) == 12)
+        #expect(SessionHorizonCore.evaluateSteadyStateSplitDrift(splits: twelveBpmSplits, isIntervalOrTempo: false, isIndoor: true) == nil)
+
+        let fifteenBpmIndoorSplits: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 130),
+            (pace: 360.0, hr: 140),
+            (pace: 362.0, hr: 155)
+        ]
+        #expect(SessionHorizonCore.evaluateSteadyStateSplitDrift(splits: fifteenBpmIndoorSplits, isIntervalOrTempo: false, isIndoor: true) == 15)
+
+        // Half-vs-half indoor tolerance: 14 BPM indoor -> nil, 15 BPM indoor -> 15
+        #expect(SessionHorizonCore.evaluateSteadyStateSplitDrift(splits: fiveSplits, isIntervalOrTempo: false, isIndoor: true) == nil)
+        let fiveSplitsIndoor15: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 128),
+            (pace: 360.0, hr: 140),
+            (pace: 360.0, hr: 140),
+            (pace: 364.0, hr: 155),
+            (pace: 366.0, hr: 155)
+        ]
+        #expect(SessionHorizonCore.evaluateSteadyStateSplitDrift(splits: fiveSplitsIndoor15, isIntervalOrTempo: false, isIndoor: true) == 15)
+
+        // 3. Partial tail split (< 500m) is trimmed before drift evaluation
+        let tailTrimSplits: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 132),
+            (pace: 360.0, hr: 140),
+            (pace: 362.0, hr: 154),
+            (pace: 380.0, hr: 162) // partial 250m cooldown tail
+        ]
+        let trimmedDrift = SessionHorizonCore.evaluateSteadyStateSplitDrift(
+            splits: tailTrimSplits,
+            isIntervalOrTempo: false,
+            isIndoor: false,
+            splitDistancesMeters: [1000.0, 1000.0, 1000.0, 250.0]
+        )
+        #expect(trimmedDrift == 14)
+
+        // 4. < 3 full splits remaining post-trim returns nil
+        let shortRunSplits: [(pace: Double, hr: Int)] = [
+            (pace: 360.0, hr: 130),
+            (pace: 360.0, hr: 148),
+            (pace: 360.0, hr: 152)
+        ]
+        let shortPostTrim = SessionHorizonCore.evaluateSteadyStateSplitDrift(
+            splits: shortRunSplits,
+            isIntervalOrTempo: false,
+            isIndoor: false,
+            splitDistancesMeters: [1000.0, 1000.0, 420.0]
+        )
+        #expect(shortPostTrim == nil)
+    }
+
+    @Test("Weekday templates assign Zone 2 Base to Half/Marathon Day 6 and Base Day 5 while Recovery retains Zone 1 Flush")
+    func testWeekdayTemplatesZone2BaseAndRecoveryRetention() {
+        let halfDay6 = SessionHorizonCore.templateSpecForWeekday(
+            weekday: 6,
+            activeGoal: "Half Marathon",
+            experienceLevel: "Intermediate",
+            useMetric: true
+        )
+        #expect(halfDay6.intensityZone == .zone2Base)
+
+        let marathonDay6 = SessionHorizonCore.templateSpecForWeekday(
+            weekday: 6,
+            activeGoal: "Marathon",
+            experienceLevel: "Intermediate",
+            useMetric: true
+        )
+        #expect(marathonDay6.intensityZone == .zone2Base)
+
+        let baseDay5 = SessionHorizonCore.templateSpecForWeekday(
+            weekday: 5,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true
+        )
+        #expect(baseDay5.intensityZone == .zone2Base)
+
+        for weekday in [1, 3, 5, 7] {
+            let recoverySpec = SessionHorizonCore.templateSpecForWeekday(
+                weekday: weekday,
+                activeGoal: "Injury Recovery",
+                experienceLevel: "Intermediate",
+                useMetric: true
+            )
+            #expect(recoverySpec.intensityZone == .zone1Flush)
+        }
     }
 }

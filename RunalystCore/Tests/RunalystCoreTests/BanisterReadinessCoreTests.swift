@@ -43,8 +43,12 @@ struct BanisterReadinessCoreTests {
         #expect(zone == .optimal)
     }
 
-    @Test("Safety Gate triggers deterministically at ACWR overload threshold of 1.4")
+    @Test("Safety Gate triggers deterministically at ACWR overload threshold of 1.5")
     func safetyGateTriggersAtACWRThreshold() {
+        #expect(BanisterReadinessCore.acwrSpikeThreshold == 1.5)
+        #expect(BanisterReadinessCore.classifyZone(acwr: 1.45) == .elevated)
+        #expect(BanisterReadinessCore.classifyZone(acwr: 1.50) == .elevated)
+        #expect(BanisterReadinessCore.classifyZone(acwr: 1.51) == .spike)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let day: TimeInterval = 24 * 3600
 
@@ -373,5 +377,143 @@ struct BanisterReadinessCoreTests {
 
         // Must return false, preserving productive readiness rather than triggering false deload
         #expect(isDeload == false)
+    }
+
+    @Test("Safety Gate ignores minor thermal pace/HR wobble inside decoupling deadband")
+    func safetyGateIgnoresMinorThermalDecoupling() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let userDirective = RunDirective.strides(repetitions: 6, targetSPM: 175)
+
+        let minorDrift = BanisterReadinessCore.evaluateSafetyGate(
+            sessions: [],
+            now: now,
+            paceDeltaVsBaseline: -4.0,
+            hrDeltaVsBaseline: 2.0,
+            userStatedDirective: userDirective
+        )
+        #expect(minorDrift.isSafetyOverridden == false)
+        #expect(minorDrift.effectiveDirective == userDirective)
+    }
+
+    @Test("ACWR normalizes short history for new accounts while preserving full 4-week denominator for post-layoff veterans")
+    func acwrShortHistoryNewAccountVsPostLayoffVeteran() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let day: TimeInterval = 24 * 3600
+
+        // 4 identical easy runs across 16 days (2 in chronic-only window, 2 in acute window)
+        let recentSessions = [16, 11, 6, 1].map { daysAgo in
+            WorkloadSession(
+                date: now.addingTimeInterval(-Double(daysAgo) * day),
+                durationMinutes: 40.0,
+                distanceMeters: 6500.0,
+                percentZone4: 0.0
+            )
+        }
+
+        // New account: no history prior to 28-day cutoff -> denominator scales by historySpanDays/7 (~2.286)
+        let newAccount = BanisterReadinessCore.calculateACWR(sessions: recentSessions, now: now)
+        #expect(newAccount.zone == .optimal)
+        if let ratio = newAccount.acwr {
+            #expect(ratio > 1.0 && ratio < 1.3)
+        } else {
+            Issue.record("Expected non-nil ACWR for new account with 16-day span and 4 sessions")
+        }
+
+        // Post-layoff veteran: has session before 28-day cutoff -> full 4.0-week denominator triggers spike protection
+        let veteranSessions = recentSessions + [
+            WorkloadSession(
+                date: now.addingTimeInterval(-35 * day),
+                durationMinutes: 40.0,
+                distanceMeters: 6500.0,
+                percentZone4: 0.0
+            )
+        ]
+        let veteran = BanisterReadinessCore.calculateACWR(sessions: veteranSessions, now: now)
+        #expect(veteran.zone == .spike)
+        #expect(abs((veteran.acwr ?? 0.0) - 2.0) < 0.01)
+
+        let report = BanisterReadinessCore.evaluateSafetyGate(sessions: veteranSessions, now: now)
+        #expect(report.isSafetyOverridden == true)
+        #expect(report.zone == .spike)
+    }
+
+    @Test("48h volume compression excludes short primers so Primer + Main Run counts as 1 main run")
+    func evaluateStreakAndVolumeExcludesPrimerFrom48hCompression() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let day: TimeInterval = 24 * 3600
+        var calendar = Calendar(identifier: .gregorian)
+        if let gmt = TimeZone(secondsFromGMT: 0) {
+            calendar.timeZone = gmt
+        }
+
+        // Chronic history prior to 48h (~60 min/week -> 240 min across prior 3 weeks)
+        var samples: [StreakRunSample] = [7, 11, 15, 19].map { daysAgo in
+            StreakRunSample(
+                date: now.addingTimeInterval(-Double(daysAgo) * day),
+                durationSeconds: 60.0 * 60.0,
+                percentZone4: 0.05
+            )
+        }
+
+        // Within 48h: 10-min low-Z4 primer + 65-min main run -> only 1 main run in 48h
+        samples.append(StreakRunSample(
+            date: now.addingTimeInterval(-18 * 3600),
+            durationSeconds: 10.0 * 60.0,
+            percentZone4: 0.10,
+            isPrimer: true
+        ))
+        samples.append(StreakRunSample(
+            date: now.addingTimeInterval(-17 * 3600),
+            durationSeconds: 65.0 * 60.0,
+            percentZone4: 0.10,
+            isPrimer: false
+        ))
+
+        let summary = BanisterReadinessCore.evaluateStreakAndVolume(
+            samples: samples,
+            experienceLevel: "Intermediate",
+            trainingGoal: "Base Building",
+            now: now,
+            calendar: calendar
+        )
+
+        #expect(abs(summary.last48hDurationMinutes - 65.0) < 0.01)
+        #expect(summary.consecutiveRunDays == 1)
+        #expect(summary.shouldRecommendRestDay == false)
+    }
+
+    @Test("Single 55-minute run within 48h does not trigger 48h volume compression")
+    func evaluateStreakAndVolumeSingle55MinRunDoesNotTriggerCompression() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let day: TimeInterval = 24 * 3600
+        var calendar = Calendar(identifier: .gregorian)
+        if let gmt = TimeZone(secondsFromGMT: 0) {
+            calendar.timeZone = gmt
+        }
+
+        // Light chronic history prior to 48h (160 min total) + single 55-min run yesterday
+        var samples: [StreakRunSample] = [7, 12, 17, 22].map { daysAgo in
+            StreakRunSample(
+                date: now.addingTimeInterval(-Double(daysAgo) * day),
+                durationSeconds: 40.0 * 60.0,
+                percentZone4: 0.05
+            )
+        }
+        samples.append(StreakRunSample(
+            date: now.addingTimeInterval(-20 * 3600),
+            durationSeconds: 55.0 * 60.0,
+            percentZone4: 0.10
+        ))
+
+        let summary = BanisterReadinessCore.evaluateStreakAndVolume(
+            samples: samples,
+            experienceLevel: "Intermediate",
+            trainingGoal: "Base Building",
+            now: now,
+            calendar: calendar
+        )
+
+        #expect(abs(summary.last48hDurationMinutes - 55.0) < 0.01)
+        #expect(summary.shouldRecommendRestDay == false)
     }
 }

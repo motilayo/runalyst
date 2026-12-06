@@ -882,7 +882,7 @@ struct AdaptivePacingPrescribedSegmentsTests {
         var rampEvent: PacingEvent?
         var sprintEvent: PacingEvent?
 
-        for sec in 1...130 {
+        for sec in 1...132 {
             let res = core.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 130.0, speedMetersPerSecond: 2.8, cadenceSPM: 165.0))
             for event in res.events {
                 if case .stepTransition(let title, _) = event {
@@ -892,17 +892,17 @@ struct AdaptivePacingPrescribedSegmentsTests {
             }
             if sec == 120 {
                 #expect(res.display.activeStepLabel == "Ramp Up")
-                #expect(res.display.activeStepRemainingSeconds == 10)
-                #expect(res.display.activeStepRemainingFormatted == "0:10")
+                #expect(res.display.activeStepRemainingSeconds == 12)
+                #expect(res.display.activeStepRemainingFormatted == "0:12")
                 #expect(res.display.activeTargetCadenceSPM == nil)
             }
             if sec == 122 {
                 #expect(res.display.activeStepLabel == "Ramp Up")
-                #expect(res.display.activeStepRemainingSeconds == 8)
-                #expect(res.display.activeStepRemainingFormatted == "0:08")
+                #expect(res.display.activeStepRemainingSeconds == 10)
+                #expect(res.display.activeStepRemainingFormatted == "0:10")
                 #expect(res.display.activeTargetCadenceSPM == nil)
             }
-            if sec == 130 {
+            if sec == 132 {
                 #expect(res.display.activeStepLabel == "Sprint")
                 #expect(res.display.activeStepRemainingSeconds == 25)
                 #expect(res.display.activeStepRemainingFormatted == "0:25")
@@ -911,8 +911,9 @@ struct AdaptivePacingPrescribedSegmentsTests {
         }
 
         let rampTransition = try #require(rampEvent)
-        #expect(rampTransition.feedbackSpec.voiceCueText == "Ramp up speed.")
-        #expect(rampTransition.feedbackSpec.haptic == .subtleConfirmation)
+        #expect(rampTransition.feedbackSpec.voiceCueText == "Speed up the belt.")
+        #expect(rampTransition.feedbackSpec.haptic == .directionUp)
+        #expect(rampTransition.feedbackSpec.accentToken == .recoverAmber)
 
         let sprintTransition = try #require(sprintEvent)
         #expect(sprintTransition.feedbackSpec.voiceCueText == "Sprint, 180 cadence.")
@@ -925,6 +926,131 @@ struct AdaptivePacingPrescribedSegmentsTests {
         #expect(mainDisplay.activeStepRemainingSeconds == nil)
         #expect(mainDisplay.activeStepRemainingFormatted == nil)
         #expect(mainDisplay.activeTargetCadenceSPM == 154)
+    }
+
+    @Test("Indoor sprint emits 5s spin-down warning before recovery while outdoor run suppresses it")
+    func testIndoorSlowDownWarningAndOutdoorSuppression() throws {
+        let indoorPlan = try #require(
+            SessionPlanCore.makePlan(
+                primer: PrimerPlanInput(
+                    title: "Strides",
+                    drillId: "strides",
+                    durationMinutes: 10,
+                    targetCadenceSPM: 180,
+                    readinessState: "productive"
+                ),
+                mainRun: nil,
+                profile: standardProfile,
+                location: .indoor
+            )
+        )
+
+        var indoorCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: PacingSessionIntent(
+                targetPaceSecondsPerKm: 330,
+                intent: .steady,
+                validForDay: "2026-12-01",
+                sessionPlan: indoorPlan
+            ),
+            location: .indoor
+        )
+
+        // Warm-up (120s) + Ramp Up (12s) + 20s into 25s Sprint = 152s (5s remaining in Sprint)
+        var slowDownEvent: PacingEvent?
+        var slowDownTickSecond: Int?
+        var slowDownBanner: String?
+        for sec in 1...157 {
+            let res = indoorCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 145.0, speedMetersPerSecond: 4.0, cadenceSPM: 178.0))
+            for event in res.events {
+                if case .stepSlowDownWarning = event {
+                    slowDownEvent = event
+                    slowDownTickSecond = sec
+                    slowDownBanner = res.display.bannerText
+                }
+            }
+        }
+
+        let capturedWarning = try #require(slowDownEvent)
+        #expect(capturedWarning == .stepSlowDownWarning(secondsRemaining: 5))
+        #expect(slowDownTickSecond == 152)
+        #expect(slowDownBanner == "Slow Belt in 5s")
+        #expect(capturedWarning.feedbackSpec.haptic == .directionDown)
+        #expect(capturedWarning.feedbackSpec.voiceCueText == "Slow the belt in 5.")
+        #expect(capturedWarning.feedbackSpec.accentToken == .recoverAmber)
+
+        // Outdoor workout must NOT emit indoor slow-belt warning
+        let outdoorPlan = try #require(
+            SessionPlanCore.makePlan(
+                primer: PrimerPlanInput(
+                    title: "Strides",
+                    drillId: "strides",
+                    durationMinutes: 10,
+                    targetCadenceSPM: 180,
+                    readinessState: "productive"
+                ),
+                mainRun: nil,
+                profile: standardProfile,
+                location: .outdoor
+            )
+        )
+        var outdoorCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: PacingSessionIntent(
+                targetPaceSecondsPerKm: 330,
+                intent: .steady,
+                validForDay: "2026-12-01",
+                sessionPlan: outdoorPlan
+            ),
+            location: .outdoor
+        )
+        var sawOutdoorWarning = false
+        var readyWarningEvent: PacingEvent?
+        var readyWarningTickSecond: Int?
+        var readyWarningBanner: String?
+        for sec in 1...145 {
+            let res = outdoorCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 145.0, speedMetersPerSecond: 4.0, cadenceSPM: 178.0))
+            for event in res.events {
+                if case .stepSlowDownWarning = event {
+                    sawOutdoorWarning = true
+                }
+                if case .stepReadyWarning = event, readyWarningEvent == nil {
+                    readyWarningEvent = event
+                    readyWarningTickSecond = sec
+                    readyWarningBanner = res.display.bannerText
+                }
+            }
+        }
+        #expect(sawOutdoorWarning == false)
+
+        let capturedReady = try #require(readyWarningEvent)
+        #expect(capturedReady == .stepReadyWarning(nextTitle: "Sprint", secondsRemaining: 5))
+        // Outdoor 10m strides starts with 120s warm-up -> 5s heads-up fires at sec 115
+        #expect(readyWarningTickSecond == 115)
+        #expect(readyWarningBanner == "Sprint in 5s")
+        #expect(capturedReady.feedbackSpec.haptic == .subtleConfirmation)
+        #expect(capturedReady.feedbackSpec.voiceCueText == "Sprint in 5.")
+        #expect(capturedReady.feedbackSpec.accentToken == .electricBlue)
+
+        // Indoor workout must NOT emit outdoor stepReadyWarning (uses Ramp Up instead)
+        var sawIndoorReadyWarning = false
+        var indoorCheckCore = AdaptivePacingCore(
+            profile: standardProfile,
+            intent: PacingSessionIntent(
+                targetPaceSecondsPerKm: 330,
+                intent: .steady,
+                validForDay: "2026-12-01",
+                sessionPlan: indoorPlan
+            ),
+            location: .indoor
+        )
+        for sec in 1...157 {
+            let res = indoorCheckCore.ingest(TelemetryTick(elapsedSeconds: TimeInterval(sec), heartRateBPM: 145.0, speedMetersPerSecond: 4.0, cadenceSPM: 178.0))
+            if res.events.contains(where: { if case .stepReadyWarning = $0 { return true } else { return false } }) {
+                sawIndoorReadyWarning = true
+            }
+        }
+        #expect(sawIndoorReadyWarning == false)
     }
 
     @Test("Indoor pace drift is suppressed even when cadence is below target while cadence cue still fires")

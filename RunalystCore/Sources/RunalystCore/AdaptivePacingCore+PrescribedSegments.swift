@@ -338,6 +338,33 @@ extension AdaptivePacingCore {
             }
         }
 
+        // 3. Emit 5s pre-transition warnings (indoor belt spin-down or outdoor pre-work heads-up)
+        if !currentSegment.steps.isEmpty,
+           cursor.stepIndex >= 0,
+           cursor.stepIndex + 1 < currentSegment.steps.count {
+            let currentStep = currentSegment.steps[cursor.stepIndex]
+            let nextStep = currentSegment.steps[cursor.stepIndex + 1]
+            let remaining = currentStep.durationSeconds - cursor.stepActiveElapsedSeconds
+            if remaining == 5, currentStep.durationSeconds >= 15 {
+                if location == .indoor,
+                   currentStep.targetCadenceSPM != nil,
+                   nextStep.targetCadenceSPM == nil {
+                    sessionPlanCursor = cursor
+                    emittedEvents.append(.stepSlowDownWarning(secondsRemaining: 5))
+                    setBanner(text: "Slow Belt in 5s")
+                    return true
+                }
+                if location == .outdoor,
+                   currentStep.targetCadenceSPM == nil,
+                   nextStep.targetCadenceSPM != nil {
+                    sessionPlanCursor = cursor
+                    emittedEvents.append(.stepReadyWarning(nextTitle: nextStep.label, secondsRemaining: 5))
+                    setBanner(text: "\(nextStep.label) in 5s")
+                    return true
+                }
+            }
+        }
+
         sessionPlanCursor = cursor
         return false
     }
@@ -450,7 +477,7 @@ extension AdaptivePacingCore {
 
         let hasLifecycleTransition = events.contains { event in
             switch event {
-            case .sessionPlanComplete, .segmentTransition, .stepTransition:
+            case .sessionPlanComplete, .segmentTransition, .stepTransition, .stepSlowDownWarning, .stepReadyWarning:
                 return true
             default:
                 return false
