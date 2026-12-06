@@ -132,7 +132,7 @@ public final class WorkoutManager: NSObject {
             fallbackAge: athleteAge(),
             isExplicitOverride: intent != nil
         )
-        let effectiveSessionIntent: PacingSessionIntent = {
+        let rawSessionIntent: PacingSessionIntent = {
             if intent != nil {
                 return baseResolved.intent
             }
@@ -141,6 +141,21 @@ public final class WorkoutManager: NSObject {
             }
             return baseResolved.intent
         }()
+        let adaptedPlan = rawSessionIntent.sessionPlan.map {
+            SessionPlanCore.adaptingLocation($0, to: location)
+        }
+        let effectiveSessionIntent = PacingSessionIntent(
+            targetPaceSecondsPerKm: rawSessionIntent.targetPaceSecondsPerKm,
+            intent: rawSessionIntent.intent,
+            subjectiveDistress: rawSessionIntent.subjectiveDistress,
+            validForDay: rawSessionIntent.validForDay,
+            prescribedDrillTitle: rawSessionIntent.prescribedDrillTitle,
+            prescribedDrillId: rawSessionIntent.prescribedDrillId,
+            targetCadenceSPM: rawSessionIntent.targetCadenceSPM,
+            prescribedDurationMinutes: rawSessionIntent.prescribedDurationMinutes,
+            readinessHint: rawSessionIntent.readinessHint,
+            sessionPlan: adaptedPlan
+        )
         let effectivePace = effectiveSessionIntent.targetPaceSecondsPerKm ?? targetPaceSecondsPerKm
 
         viewModel.reset(

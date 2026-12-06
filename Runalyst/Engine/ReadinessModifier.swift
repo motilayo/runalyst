@@ -84,6 +84,9 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
     let detectedType: String
     let tags: Set<String>
     let isCombinedWorkout: Bool
+    let isIndoor: Bool
+    let splits: [RunSplit]
+    let isIntervalOrTempo: Bool
 
     init(
         date: Date,
@@ -92,7 +95,10 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
         percentZone4: Double,
         detectedType: String,
         tags: Set<String> = [],
-        isCombinedWorkout: Bool = false
+        isCombinedWorkout: Bool = false,
+        isIndoor: Bool = false,
+        splits: [RunSplit] = [],
+        isIntervalOrTempo: Bool? = nil
     ) {
         self.date = date
         self.distanceMeters = distanceMeters
@@ -101,6 +107,16 @@ struct ReadinessRunSnapshot: Sendable, Equatable {
         self.detectedType = detectedType
         self.tags = tags
         self.isCombinedWorkout = isCombinedWorkout
+        self.isIndoor = isIndoor
+        self.splits = splits
+        if let isIntervalOrTempo {
+            self.isIntervalOrTempo = isIntervalOrTempo
+        } else {
+            let isStandalone = !isCombinedWorkout || durationSeconds <= 1200
+            self.isIntervalOrTempo = Self.heavyTypes.contains(detectedType)
+                || detectedType == "Tempo"
+                || (isStandalone && tags.contains(where: { $0.contains("Surges") || $0.contains("Intervals") }))
+        }
     }
 
     public static let heavyTypes: Set<String> = ["Intervals", "Pyramids", "Tempo Run", "Hill Repeats", "Fartlek"]
@@ -153,10 +169,11 @@ struct ReadinessAssessment: Sendable, Equatable {
 enum ReadinessEvaluator {
     static let acuteWindowDays = 7
     static let chronicWindowDays = 28
-    static let acwrFatigueThreshold = 1.5
+    static let acwrFatigueThreshold = BanisterReadinessCore.acwrSpikeThreshold
     static let deloadDropThreshold = 0.25
     static let deloadMaxZone4Fraction = 0.10
     static let acuteTriggerWindowHours: Double = 72
+    static let driftWindowHours: Double = 48
     /// Minimum span of history (days) before ACWR is trusted; avoids new-user false spikes.
     static let minimumHistorySpanDays = 14
     static let minimumChronicRuns = 4
@@ -184,17 +201,19 @@ enum ReadinessEvaluator {
         let trailingRuns = window.filter { $0.date < acuteCutoff }
 
         // --- ACWR (coupled: chronic window includes the acute week) via pure RunalystCore BanisterReadinessCore ---
-        let workloadSessions = window.map {
-            WorkloadSession(
-                date: $0.date,
-                durationMinutes: max(0.0, $0.durationSeconds) / 60.0,
-                distanceMeters: $0.distanceMeters,
-                percentZone4: $0.percentZone4,
-                isHardSession: $0.isHardSession,
-                tags: $0.tags
-            )
-        }
-        let acwrResult = BanisterReadinessCore.calculateACWR(sessions: workloadSessions, now: now)
+        let allWorkloadSessions = runs
+            .filter { $0.date <= now }
+            .map {
+                WorkloadSession(
+                    date: $0.date,
+                    durationMinutes: max(0.0, $0.durationSeconds) / 60.0,
+                    distanceMeters: $0.distanceMeters,
+                    percentZone4: $0.percentZone4,
+                    isHardSession: $0.isHardSession,
+                    tags: $0.tags
+                )
+            }
+        let acwrResult = BanisterReadinessCore.calculateACWR(sessions: allWorkloadSessions, now: now)
         let acuteLoad = acwrResult.acuteLoad
         let chronicWeeklyLoad = acwrResult.chronicWeeklyLoad
         let acwr: Double? = acwrResult.acwr
@@ -222,14 +241,27 @@ enum ReadinessEvaluator {
            lastTwo.allSatisfy({ $0.tags.contains(FramboiseReadinessTag.cadenceFade) }) {
             fatigueTriggers.append(.cadenceFade)
         }
-        if let latest = acuteRuns.first, latest.date >= triggerCutoff {
-            let hasDrift = latest.tags.contains(FramboiseReadinessTag.cardiacDrift) || latest.tags.contains("fatigueDrift")
+
+        // --- Bounded 48-hour cardiac drift check (advisory on .productive; never promotes isolated drift to .acuteFatigue) ---
+        let driftCutoff = now.addingTimeInterval(-driftWindowHours * 3600)
+        let hasDrift: Bool = {
+            guard let latest = acuteRuns.first, latest.date >= driftCutoff else { return false }
+            if latest.splits.count >= 2 {
+                let splitTuples = latest.splits.map { (pace: $0.paceSecondsPerKm, hr: Int($0.avgHeartRate.rounded())) }
+                return SessionHorizonCore.evaluateSteadyStateSplitDrift(
+                    splits: splitTuples,
+                    isIntervalOrTempo: latest.isIntervalOrTempo,
+                    isIndoor: latest.isIndoor,
+                    splitDistancesMeters: latest.splits.map(\.distanceMeters)
+                ) != nil
+            }
+            return latest.tags.contains(FramboiseReadinessTag.cardiacDrift) || latest.tags.contains("fatigueDrift")
+        }()
+
+        if !fatigueTriggers.isEmpty {
             if hasDrift {
                 fatigueTriggers.append(.cardiacDrift)
             }
-        }
-
-        if !fatigueTriggers.isEmpty {
             return ReadinessAssessment(
                 state: .acuteFatigue,
                 triggers: fatigueTriggers,
@@ -249,15 +281,19 @@ enum ReadinessEvaluator {
             let intensityControlled = weightedZ4 <= deloadMaxZone4Fraction
                 && !acuteRuns.contains(where: \.isHardSession)
             if intensityControlled && BanisterReadinessCore.isTrueDeloadVolumeDrop(
-                sessions: workloadSessions,
+                sessions: allWorkloadSessions,
                 trailingWeeklyMeters: trailingWeeklyMeters,
                 now: now,
                 calendar: calendar,
                 dropThreshold: deloadDropThreshold
             ) {
+                var deloadTriggers: [ReadinessTrigger] = [.mileageDeload(dropFraction: drop)]
+                if hasDrift {
+                    deloadTriggers.append(.cardiacDrift)
+                }
                 return ReadinessAssessment(
                     state: .deload,
-                    triggers: [.mileageDeload(dropFraction: drop)],
+                    triggers: deloadTriggers,
                     acuteLoad: acuteLoad,
                     chronicWeeklyLoad: chronicWeeklyLoad,
                     acwr: acwr,
@@ -268,7 +304,7 @@ enum ReadinessEvaluator {
 
         return ReadinessAssessment(
             state: .productive,
-            triggers: [],
+            triggers: hasDrift ? [.cardiacDrift] : [],
             acuteLoad: acuteLoad,
             chronicWeeklyLoad: chronicWeeklyLoad,
             acwr: acwr,
@@ -299,9 +335,32 @@ enum ReadinessEvaluator {
 
 // MARK: - SwiftData Adapters
 
+extension RunRecord {
+    @MainActor
+    var isIntervalOrTempoSession: Bool {
+        let isStandaloneDrill = (primerSegmentEndOffsetSeconds == nil) || isPrimerWorkout
+        return runType == "Intervals"
+            || runType == "Tempo"
+            || runType == "Tempo Run"
+            || runType == "Fartlek"
+            || runType == "Pyramids"
+            || runType == "Hill Repeats"
+            || (isStandaloneDrill && (prescribedDrillName == "Tempo Surges"
+                || prescribedDrillName == "10K Threshold Surges"
+                || prescribedDrillName == "5K Rhythm Intervals"
+                || tags.contains(where: { $0.contains("Surges") || $0.contains("Intervals") })))
+    }
+}
+
 extension ReadinessRunSnapshot {
     @MainActor
     init(run: RunRecord) {
+        self.init(run: run, includeSplits: true)
+    }
+
+    @MainActor
+    init(run: RunRecord, includeSplits: Bool) {
+        let isCombined = (run.primerSegmentEndOffsetSeconds ?? 0) > 0 && !run.isPrimerWorkout
         self.init(
             date: run.date,
             distanceMeters: run.effectiveWorkingDistanceMeters,
@@ -309,7 +368,10 @@ extension ReadinessRunSnapshot {
             percentZone4: run.percentZone4,
             detectedType: run.detectedTypeRaw,
             tags: Set(run.framboiseTags),
-            isCombinedWorkout: (run.primerSegmentEndOffsetSeconds ?? 0) > 0 && !run.isPrimerWorkout
+            isCombinedWorkout: isCombined,
+            isIndoor: run.isIndoor ?? false,
+            splits: includeSplits ? run.splits : [],
+            isIntervalOrTempo: run.isIntervalOrTempoSession
         )
     }
 }
@@ -319,10 +381,21 @@ extension ReadinessEvaluator {
     @MainActor
     static func assess(runRecords: [RunRecord], now: Date = Date()) -> ReadinessAssessment {
         let cutoff = now.addingTimeInterval(-Double(chronicWindowDays) * 24 * 3600)
+        let driftCutoff = now.addingTimeInterval(-driftWindowHours * 3600)
         let hasContextAttached = runRecords.contains(where: { $0.modelContext != nil })
-        let snapshots = runRecords
-            .filter { !$0.isDeleted && (!hasContextAttached || $0.modelContext != nil) && $0.date >= cutoff }
-            .map(ReadinessRunSnapshot.init(run:))
+        let eligible = runRecords.filter { !$0.isDeleted && (!hasContextAttached || $0.modelContext != nil) && $0.date <= now }
+        var snapshots = eligible
+            .filter { $0.date >= cutoff }
+            .map { ReadinessRunSnapshot(run: $0, includeSplits: $0.date >= driftCutoff) }
+        if let olderRun = eligible.first(where: { $0.date < cutoff }) {
+            snapshots.append(ReadinessRunSnapshot(
+                date: olderRun.date,
+                distanceMeters: 0,
+                durationSeconds: 0,
+                percentZone4: 0,
+                detectedType: olderRun.detectedTypeRaw
+            ))
+        }
         return assess(runs: snapshots, now: now)
     }
 
@@ -330,12 +403,28 @@ extension ReadinessEvaluator {
     @MainActor
     static func assess(context: ModelContext, now: Date = Date()) -> ReadinessAssessment {
         let cutoff = now.addingTimeInterval(-Double(chronicWindowDays) * 24 * 3600)
+        let driftCutoff = now.addingTimeInterval(-driftWindowHours * 3600)
         let descriptor = FetchDescriptor<RunRecord>(
             predicate: #Predicate<RunRecord> { $0.date >= cutoff },
             sortBy: [SortDescriptor(\.date, order: .reverse)]
         )
         guard let runs = try? context.fetch(descriptor) else { return .productive }
-        return assess(runs: runs.map(ReadinessRunSnapshot.init(run:)), now: now)
+        var snapshots = runs
+            .filter { !$0.isDeleted && $0.date <= now }
+            .map { ReadinessRunSnapshot(run: $0, includeSplits: $0.date >= driftCutoff) }
+        let olderDescriptor = FetchDescriptor<RunRecord>(
+            predicate: #Predicate<RunRecord> { $0.date < cutoff }
+        )
+        if ((try? context.fetchCount(olderDescriptor)) ?? 0) > 0 {
+            snapshots.append(ReadinessRunSnapshot(
+                date: cutoff.addingTimeInterval(-1),
+                distanceMeters: 0,
+                durationSeconds: 0,
+                percentZone4: 0,
+                detectedType: "Easy Run"
+            ))
+        }
+        return assess(runs: snapshots, now: now)
     }
 }
 

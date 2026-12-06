@@ -321,9 +321,42 @@ struct SessionPlanAndSliceCoreTests {
         #expect(primer.durationSeconds == 600)
         // 1 warmup + 4 * (ramp + sprint + easy jog) + 1 cooldown = 14 steps
         #expect(primer.steps.count == 14)
-        #expect(primer.steps[1] == PrescribedStep(id: "ramp_0", label: "Ramp Up", durationSeconds: 10, targetCadenceSPM: nil))
+        #expect(primer.steps[1] == PrescribedStep(id: "ramp_0", label: "Ramp Up", durationSeconds: 12, targetCadenceSPM: nil))
         #expect(primer.steps[2] == PrescribedStep(id: "work-0", label: "Sprint", durationSeconds: 25, targetCadenceSPM: 180))
         #expect(primer.steps[3] == PrescribedStep(id: "rec-0", label: "Easy Jog Recovery", durationSeconds: 55, targetCadenceSPM: nil))
+
+        let outdoorSyncedPlan = try #require(
+            SessionPlanCore.makePlan(
+                primer: PrimerPlanInput(
+                    title: "Tempo Surges",
+                    drillId: "tempo_surges",
+                    durationMinutes: 10,
+                    targetCadenceSPM: 170,
+                    readinessState: "productive"
+                ),
+                mainRun: MainRunPlanInput(
+                    title: "Zone 2 Base",
+                    durationMinutes: 20,
+                    intensityZone: .zone2Base,
+                    targetCadenceSPM: 156
+                ),
+                location: .outdoor
+            )
+        )
+        #expect(!outdoorSyncedPlan.segments[0].steps.contains { $0.label == "Ramp Up" })
+        #expect(outdoorSyncedPlan.segments[0].steps.contains { $0.label == "Walk" })
+
+        let watchAdaptedIndoor = SessionPlanCore.adaptingLocation(outdoorSyncedPlan, to: .indoor)
+        #expect(watchAdaptedIndoor.segments.count == 2)
+        #expect(watchAdaptedIndoor.segments[0].steps.contains { $0.label == "Ramp Up" && $0.durationSeconds == 10 })
+        #expect(watchAdaptedIndoor.segments[0].steps.contains { $0.label == "Easy Jog Recovery" })
+        #expect(!watchAdaptedIndoor.segments[0].steps.contains { $0.label == "Walk" })
+        #expect(watchAdaptedIndoor.segments[0].targetCadenceSPM == 170)
+        #expect(watchAdaptedIndoor.segments[1] == outdoorSyncedPlan.segments[1])
+
+        let adaptedBackOutdoor = SessionPlanCore.adaptingLocation(watchAdaptedIndoor, to: .outdoor)
+        #expect(!adaptedBackOutdoor.segments[0].steps.contains { $0.label == "Ramp Up" })
+        #expect(adaptedBackOutdoor.segments[0].steps.contains { $0.label == "Walk" })
 
         let outdoorPlan = try #require(
             SessionPlanCore.makePlan(

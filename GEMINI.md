@@ -13,19 +13,10 @@ When working inside the `RunalystCore` Local Swift Package, you must strictly ob
 4. **Zero Tolerance Quality:** No force-unwraps (`!`). The core must pass `swiftlint --strict` with zero violations. **Never generate LaTeX** formatting (e.g., `$...$`, `\approx`) in comments or documentation.
 
 ## 3. The Laws of `Runalyst` (The Foundry)
-When working inside the iOS App directory (`Runalyst/`):
-1. **Hollow Adapters (`Runalyst/Engine/`, `Runalyst/Services/`, `Runalyst/Models/`):** iOS service classes, workout builders, and modal wrappers (`HealthKitIngestor`, `RunAnalyzerActor`, `SessionSynthesisEngine`, `PreRunDrill`, `DrillReadout`) are strictly for state hydration, `SwiftData` batching (25 runs), `WorkoutKit` mapping, and iOS concurrency. They must perform **zero** physiological, interval-phase, duration-mapping, or zone-threshold math. They exist solely to map iOS objects to `RunalystCore` structs (`DrillScheduleCore`, `PhysiologicalDiagnosisCore`, `SessionSynthesisCore`, `SessionHorizonCore`) and back.
-2. **Hollow Views & Display Modals (`Runalyst/Views/`):** SwiftUI views and modal sheets (`RunDetailView`, `WorkoutsView`, `PrescribedSessionCardView`, `DrillPrimerCardView`, `DrillInterstitialReadoutView`, `DrillExecutionScorecard`, `HeartRateTrajectoryMapView`) are strictly read-only renderers over pre-computed `RunalystCore` structs. Writing inline domain thresholds (e.g., `percentZone4 > 0.15`, `workingHR > 144`), duration/phase switches (e.g., `if raw >= 7 && raw <= 8`), or `.reduce` math inside `Runalyst/Views/` or `Runalyst/Models/` is a hard constitutional violation.
-3. **Core-First Handshake:** Whenever a display card, modal, or view needs a computed duration, phase breakdown, cadence band, or diagnostic takeaway, `RunalystCore` must expose that property first (via `senior-engineer`), and the Foundry/View layer (via `mid-jnr-engineer`) must only bind to it.
-4. **"Sweaty Hands" UX:** SwiftUI views must maintain 44x44pt hit targets, `.monospacedDigit()` for jitter-free charts, and `SF Pro Rounded`.
+When working inside the iOS App directory (`Runalyst/`), enforce the **Hollow Adapters**, **Hollow Views**, **Core-First Handshake**, and **"Sweaty Hands" UX** rules defined in [AGENTS.md](file:///Users/motilayo/workspace/runalyst/AGENTS.md) (Sections 0 & 4): zero physiological, duration-mapping, or zone-threshold math in `Runalyst/Views/`, `Runalyst/Models/`, or adapters—compute in `RunalystCore` first, then bind in the Foundry.
 
-## 4. Spec-Driven Development (OpenSpec) & Engineering Org Delegation
-1. **OpenSpec Workflow (`openspec/`):** All non-trivial changes flow through OpenSpec (`proposal.md` -> `specs/` -> `design.md` -> `tasks.md` via `/opsx-propose`, `/opsx-explore`, `/opsx-apply`, `/opsx-verify`, `/opsx-archive`) governed by `openspec/config.yaml`.
-2. **4-Tier Engineering Org Hierarchy (`.agent/skills/engineering-org-delegation/SKILL.md`):**
-   - **Staff / Principal Architect (Parent Agent — Argon / Opus / Sonnet / Pro):** Owns specs, architecture, `design.md`, `tasks.md`, and code review. Never read > 3 files directly for recon or write > 30 LOC of implementation/test code directly in the parent context.
-   - **Senior / Lead Engineer (`senior-engineer` subagent — `Model: 'pro'` or `'inherit'`):** Executes complex `RunalystCore` math, `@ModelActor` / `Sendable` concurrency, and multi-file refactors.
-   - **Mid / Junior Engineer (`mid-jnr-engineer` subagent — `Model: 'flash'`):** Executes well-specified `tasks.md` items (Hollow SwiftUI Views, Foundry adapters, unit tests, fixtures, lint fixes).
-   - **Scout / Research Intern (`research` subagent — `Model: 'flash_lite'` or `'flash'`, read-only):** Fast codebase reconnaissance, symbol lookup, LOC audits, and `/opsx-verify` checks.
+## 4. Workflow & Delegation
+Follow the OpenSpec workflow (`openspec/` via the `openspec-*` skills) and the 4-Tier Engineering Org Hierarchy in [AGENTS.md](file:///Users/motilayo/workspace/runalyst/AGENTS.md) and `.agent/skills/engineering-org-delegation/SKILL.md`.
 
 ## 5. Autonomous Execution Loop
 On every prompt altering the biomechanical core, execute this loop:

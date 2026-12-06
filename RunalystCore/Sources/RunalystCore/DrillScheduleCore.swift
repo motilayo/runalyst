@@ -317,7 +317,7 @@ public struct DrillScheduleCore: Sendable, Equatable {
         }
 
         if isAcuteFatigue && (normalized == "cadence_pyramids" || normalized == "rhythm_intervals") && canonicalMins == 10 {
-            let useIndoorRamp = isIndoor && normalized == "cadence_pyramids"
+            let useIndoorRamp = isIndoor
             let isWalk = useIndoorRamp ? false : defaultIsWalkRecovery(for: normalized)
             let ramp = useIndoorRamp ? 5 : 0
             let recSeconds: Double = useIndoorRamp ? 40.0 : 45.0
@@ -400,6 +400,11 @@ public struct DrillScheduleCore: Sendable, Equatable {
             default:
                 standardIterations = 6; standardWorkSeconds = 90; standardRecoverySeconds = 120
             }
+            if isIndoor {
+                isWalk = false
+                rampLeadInSeconds = 8
+                trimRampFromRecovery = true
+            }
         case "tempo_surges":
             switch canonicalMins {
             case ..<10:
@@ -413,10 +418,15 @@ public struct DrillScheduleCore: Sendable, Equatable {
             default:
                 standardIterations = 4; standardWorkSeconds = 180; standardRecoverySeconds = 180
             }
-        case "strides":
             if isIndoor {
                 isWalk = false
                 rampLeadInSeconds = 10
+                trimRampFromRecovery = true
+            }
+        case "strides":
+            if isIndoor {
+                isWalk = false
+                rampLeadInSeconds = 12
                 switch canonicalMins {
                 case ..<10:
                     standardIterations = 3; standardWorkSeconds = 20; standardRecoverySeconds = 40
@@ -449,6 +459,11 @@ public struct DrillScheduleCore: Sendable, Equatable {
                 standardIterations = 5; standardWorkSeconds = 30; standardRecoverySeconds = 60
             default:
                 standardIterations = 6; standardWorkSeconds = 45; standardRecoverySeconds = 90
+            }
+            if isIndoor {
+                isWalk = false
+                rampLeadInSeconds = 8
+                trimRampFromRecovery = true
             }
         case "fartlek_primer":
             switch canonicalMins {

@@ -17,7 +17,7 @@ public enum SessionHorizonCore {
             if activeGoal.localizedCaseInsensitiveContains("5K") {
                 return (6.0, 10.0, 7.0)
             } else if activeGoal.localizedCaseInsensitiveContains("10K") {
-                return (8.0, 14.0, 10.0)
+                return (8.0, 15.0, 10.0)
             } else if activeGoal.localizedCaseInsensitiveContains("Half") {
                 return (12.0, 21.0, 12.0)
             } else if activeGoal.localizedCaseInsensitiveContains("Marathon") {
@@ -75,28 +75,60 @@ public enum SessionHorizonCore {
     /// Evaluates whether a continuous steady-state run exhibits true cardiovascular decoupling (cardiac drift).
     ///
     /// Structured interval, tempo surge, or hill repeat workouts naturally produce large HR surges across work bouts
-    /// and are strictly excluded. For continuous runs, skips initial cold-start lag (using split 1 when >= 3 splits exist)
-    /// and requires a heart rate rise of at least 12 BPM at a steady or decelerating pace (excluding severe walking deceleration > 25 s/km).
+    /// and are strictly excluded. Drops any trailing partial split (< 500 m), skips cold-start split 0,
+    /// requires >= 3 full splits post-trim, compares equal-length halves when >= 4 working splits remain
+    /// (or first vs. last when 2–3 working splits remain), and requires HR rise >= 12 BPM outdoors (>= 15 BPM indoors)
+    /// at a steady or decelerating pace (excluding severe walking deceleration > 25 s/km).
     public static func evaluateSteadyStateSplitDrift(
         splits: [(pace: Double, hr: Int)],
-        isIntervalOrTempo: Bool
+        isIntervalOrTempo: Bool,
+        isIndoor: Bool = false,
+        splitDistancesMeters: [Double]? = nil
     ) -> Int? {
-        guard !isIntervalOrTempo, splits.count >= 2 else { return nil }
+        guard !isIntervalOrTempo else { return nil }
 
-        // Skip cold-start cardiac lag in kilometer 1 when at least 3 splits are present
-        let baselineSplit = splits.count >= 3 ? splits[1] : splits[0]
-        let finalSplit = splits[splits.count - 1]
+        var validSplits = splits
+        if let distances = splitDistancesMeters,
+           distances.count == splits.count,
+           let lastDistance = distances.last,
+           lastDistance < 500.0 {
+            validSplits.removeLast()
+        }
+
+        guard validSplits.count >= 3 else { return nil }
+
+        let workingSplits = Array(validSplits.dropFirst())
+        let threshold = isIndoor ? 15 : 12
+
+        if workingSplits.count >= 4 {
+            let halfCount = workingSplits.count / 2
+            let firstHalf = workingSplits.prefix(halfCount)
+            let secondHalf = workingSplits.suffix(halfCount)
+
+            let firstHalfMeanPace = firstHalf.map(\.pace).reduce(0.0, +) / Double(halfCount)
+            let secondHalfMeanPace = secondHalf.map(\.pace).reduce(0.0, +) / Double(halfCount)
+            let paceDelta = secondHalfMeanPace - firstHalfMeanPace
+            guard paceDelta >= -5.0 && paceDelta <= 25.0 else { return nil }
+
+            let firstHalfMeanHR = Double(firstHalf.map(\.hr).reduce(0, +)) / Double(halfCount)
+            let secondHalfMeanHR = Double(secondHalf.map(\.hr).reduce(0, +)) / Double(halfCount)
+            guard firstHalfMeanHR > 0 && secondHalfMeanHR > 0 else { return nil }
+
+            let hrRise = Int((secondHalfMeanHR - firstHalfMeanHR).rounded())
+            return hrRise >= threshold ? hrRise : nil
+        }
+
+        guard let baselineSplit = workingSplits.first,
+              let finalSplit = workingSplits.last,
+              baselineSplit.hr > 0 && finalSplit.hr > 0 else {
+            return nil
+        }
 
         let paceDelta = finalSplit.pace - baselineSplit.pace
-        // Ensure steady pace or natural fatigue deceleration, strictly excluding severe walking deceleration (> 25.0 s/km)
-        let isSteadyOrSlower = paceDelta >= -5.0 && paceDelta <= 25.0
-        guard isSteadyOrSlower else { return nil }
+        guard paceDelta >= -5.0 && paceDelta <= 25.0 else { return nil }
 
         let hrRise = finalSplit.hr - baselineSplit.hr
-        if hrRise >= 12 {
-            return hrRise
-        }
-        return nil
+        return hrRise >= threshold ? hrRise : nil
     }
 
     /// Resolves dynamic heart rate ceiling display string from athlete-specific zone ceilings.
@@ -212,6 +244,28 @@ public enum SessionHorizonCore {
 
         let needsDowngrade = (trajectory.verdict == .easeUp) || isDeloadActive
 
+        let sevenDaysAgo = cal.date(byAdding: .day, value: -7, to: context.now) ?? context.now.addingTimeInterval(-7 * 86400)
+        let twentyEightDaysAgo = cal.date(byAdding: .day, value: -28, to: context.now) ?? context.now.addingTimeInterval(-28 * 86400)
+        let thirtyDaysAgoBench = cal.date(byAdding: .day, value: -30, to: context.now) ?? context.now.addingTimeInterval(-30 * 86400)
+        let currentWeeklyKm = runs
+            .filter { !$0.isPrimer && $0.date >= sevenDaysAgo && $0.date <= context.now }
+            .reduce(0.0) { $0 + ($1.distanceMeters / 1000.0) }
+        let longestBenchKm = (runs
+            .filter { !$0.isPrimer && $0.date >= thirtyDaysAgoBench && $0.date <= context.now }
+            .map(\.distanceMeters)
+            .max() ?? 0.0) / 1000.0
+        let trailing28DayRuns = runs.filter { !$0.isPrimer && $0.date >= twentyEightDaysAgo && $0.date <= context.now }.count
+        let benchmark = GoalBenchmarkCore.evaluate(
+            goal: context.activeGoal,
+            currentWeeklyKm: currentWeeklyKm,
+            longestRunKm: longestBenchKm,
+            userHeightCm: context.userHeightCm,
+            experienceLevel: context.experienceLevel
+        )
+        let shouldExtendEasyForVolumeGap = !isDeloadActive
+            && (trajectory.verdict == .stepItUp || trajectory.verdict == .onTrack)
+            && benchmark.volumeGapKm >= 3.0
+
         var limiterPrimerToAttach: String? = {
             guard let lim = limiters else { return nil }
             if lim.hadExcessiveBounce {
@@ -239,13 +293,16 @@ public enum SessionHorizonCore {
 
             let daysFromToday = cal.dateComponents([.day], from: cal.startOfDay(for: context.now), to: canonicalDate).day ?? (offset + 1)
             let isDayUnderMultiDayRecovery = recoveryHoursRemaining > Double(max(0, daysFromToday - 1)) * 24.0
+            let isoWeek = cal.component(.weekOfYear, from: canonicalDate)
+            let isMesocycleConsolidationWeek = (phase == .build && !isDeloadActive && trailing28DayRuns >= 12 && isoWeek % 4 == 0)
 
             var template = templateSpecForWeekday(
                 weekday: weekday,
                 activeGoal: context.activeGoal,
                 experienceLevel: context.experienceLevel,
                 useMetric: context.useMetric,
-                phase: phase
+                phase: phase,
+                weekOfYear: isoWeek
             )
 
             // Progressive long-run placement on designated weekday
@@ -377,6 +434,14 @@ public enum SessionHorizonCore {
                     iconName: "figure.run"
                 )
             }
+
+            template = applyVolumeAndMesocycleAdjustments(
+                to: template,
+                shouldExtendEasyForVolumeGap: shouldExtendEasyForVolumeGap,
+                isMesocycleConsolidationWeek: isMesocycleConsolidationWeek,
+                isRecoveryGoal: isRecoveryGoal,
+                needsDowngrade: needsDowngrade
+            )
 
             // Limiter primer attachment on next eligible day
             if let primer = limiterPrimerToAttach {

@@ -476,7 +476,7 @@ final class DrillReadoutTests: XCTestCase {
         let rampPhases = indoor.phases.filter { $0.kind == .rampUp }
         XCTAssertEqual(rampPhases.count, 6)
         XCTAssertEqual(rampPhases.first?.name, "Ramp Up")
-        XCTAssertEqual(rampPhases.first?.durationSeconds, 10)
+        XCTAssertEqual(rampPhases.first?.durationSeconds, 12)
         XCTAssertTrue(indoor.phases.contains(where: { $0.name == "Easy Jog Recovery" }))
         XCTAssertTrue(indoor.breakdown.contains("belt ramp"))
         XCTAssertTrue(indoor.breakdown.contains("easy jog recovery"))

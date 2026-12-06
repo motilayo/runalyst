@@ -1670,40 +1670,39 @@ final class PrescribedDrillRecognitionTests: XCTestCase {
         XCTAssertTrue(calc.actualCadence < 155, "Actual primer cadence must reflect [0, 420] slice rather than main run surges")
     }
 
-    func testDrillIntervalEvaluatorIndoorStridesSkips10sTreadmillRampLeadIn() {
+    func testDrillIntervalEvaluatorIndoorStridesSkips12sTreadmillRampLeadIn() {
         // 15-min Indoor Strides schedule:
-        // 240s warmup + 6 x (10s ramp + 25s work + 50s easy jog recovery) + 150s cooldown = 900s
+        // 240s warmup + 6 x (12s ramp + 25s work + 50s easy jog recovery) + 138s cooldown = 900s
         let start = Date()
         var buckets: [BucketData] = []
         var cursor = start
 
-        func appendFiveSecBuckets(seconds: Int, cadence: Double, hr: Double) {
-            let count = seconds / 5
-            for _ in 0..<count {
+        func appendOneSecBuckets(seconds: Int, cadence: Double, hr: Double) {
+            for _ in 0..<seconds {
                 buckets.append(
                     BucketData(
                         startTime: cursor,
-                        distanceMeters: 15.0,
-                        durationSeconds: 5.0,
+                        distanceMeters: 3.0,
+                        durationSeconds: 1.0,
                         meanPaceSecPerKm: 333.0,
                         meanCadence: cadence,
                         meanHR: hr
                     )
                 )
-                cursor = cursor.addingTimeInterval(5.0)
+                cursor = cursor.addingTimeInterval(1.0)
             }
         }
 
         // Warmup: 240s @ 167 SPM
-        appendFiveSecBuckets(seconds: 240, cadence: 167.0, hr: 136.0)
-        // 6 indoor Strides reps: 10s ramp @ 167 SPM (below target) + 25s work @ 178 SPM (on target) + 50s recovery @ 167 SPM
+        appendOneSecBuckets(seconds: 240, cadence: 167.0, hr: 136.0)
+        // 6 indoor Strides reps: 12s ramp @ 167 SPM (below target) + 25s work @ 178 SPM (on target) + 50s recovery @ 167 SPM
         for _ in 0..<6 {
-            appendFiveSecBuckets(seconds: 10, cadence: 167.0, hr: 142.0)
-            appendFiveSecBuckets(seconds: 25, cadence: 178.0, hr: 158.0)
-            appendFiveSecBuckets(seconds: 50, cadence: 167.0, hr: 140.0)
+            appendOneSecBuckets(seconds: 12, cadence: 167.0, hr: 142.0)
+            appendOneSecBuckets(seconds: 25, cadence: 178.0, hr: 158.0)
+            appendOneSecBuckets(seconds: 50, cadence: 167.0, hr: 140.0)
         }
-        // Cooldown: 150s @ 167 SPM
-        appendFiveSecBuckets(seconds: 150, cadence: 167.0, hr: 135.0)
+        // Cooldown: 138s @ 167 SPM
+        appendOneSecBuckets(seconds: 138, cadence: 167.0, hr: 135.0)
 
         let indoorSummary = DrillIntervalEvaluator.evaluate(
             buckets: buckets,
@@ -1715,7 +1714,7 @@ final class PrescribedDrillRecognitionTests: XCTestCase {
         )
 
         XCTAssertEqual(indoorSummary.totalIntervals, 6)
-        XCTAssertEqual(indoorSummary.intervalsMet, 6, "Indoor schedule must skip the 10s ramp lead-in and grade the 25s work window")
+        XCTAssertEqual(indoorSummary.intervalsMet, 6, "Indoor schedule must skip the 12s ramp lead-in and grade the 25s work window")
         XCTAssertEqual(indoorSummary.workCadenceAvg, 178)
         XCTAssertTrue(indoorSummary.reps.allSatisfy(\.isMet))
 

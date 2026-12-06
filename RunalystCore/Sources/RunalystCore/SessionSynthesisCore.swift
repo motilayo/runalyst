@@ -354,7 +354,7 @@ public enum SessionSynthesisCore {
 
     public static func targetCadenceBand(for primer: PrimerDrillKey, isAcuteFatigue: Bool, isDeload: Bool, baseCadence: Int) -> String {
         if isAcuteFatigue { return "\(baseCadence - 1)–\(baseCadence + 5) SPM" }
-        if isDeload { return "\(baseCadence + 10)–\(baseCadence + 18) SPM" }
+        if isDeload { return "\(baseCadence + 2)–\(baseCadence + 8) SPM" }
         switch primer {
         case .cadencePyramids: return "\(baseCadence + 4)–\(baseCadence + 10) SPM"
         case .rhythmIntervals, .tempoSurges: return "\(baseCadence + 6)–\(baseCadence + 12) SPM"
@@ -461,12 +461,20 @@ public enum SessionSynthesisCore {
         let cal = calendar ?? Calendar(identifier: .gregorian)
         let thirtyDaysAgo = cal.date(byAdding: .day, value: -30, to: now) ?? now.addingTimeInterval(-30 * 86400)
         let valid = runs.filter {
+            !$0.isPrimer &&
             $0.date >= thirtyDaysAgo && $0.date <= now &&
             $0.workingAvgPaceSecPerKm > 0 && $0.workingAvgHeartRateBPM > 0
         }
         let midDate = cal.date(byAdding: .day, value: -15, to: now) ?? now.addingTimeInterval(-15 * 86400)
-        let recent = valid.filter { $0.date >= midDate }
-        let older = valid.filter { $0.date < midDate }
+        let allRecent = valid.filter { $0.date >= midDate }
+        let allOlder = valid.filter { $0.date < midDate }
+
+        let aerobicTypes: Set<String> = ["Easy Run", "Steady Effort", "Recovery Run"]
+        let aerobicRecent = allRecent.filter { aerobicTypes.contains($0.detectedType) || $0.percentZone4 < 0.10 }
+        let aerobicOlder = allOlder.filter { aerobicTypes.contains($0.detectedType) || $0.percentZone4 < 0.10 }
+        let useAerobicSlice = aerobicRecent.count >= 2 && aerobicOlder.count >= 2
+        let recent = useAerobicSlice ? aerobicRecent : allRecent
+        let older = useAerobicSlice ? aerobicOlder : allOlder
 
         let rEF = recent.compactMap(\.efficiencyFactor)
         let oEF = older.compactMap(\.efficiencyFactor)
@@ -490,10 +498,12 @@ public enum SessionSynthesisCore {
         let oHR = older.map(\.workingAvgHeartRateBPM).reduce(0, +) / Double(max(1, older.count))
         let hrDelta = (rHR > 0 && oHR > 0) ? (rHR - oHR) : 0.0
 
+        let hasEFComparison = !rEF.isEmpty && !oEF.isEmpty
         let verdict: TrajectoryVerdict
         if recent.count < 2 || older.count < 2 {
             verdict = .insufficientData
-        } else if (efDelta <= -0.02 && oEF.count >= 2) || (hrDelta >= 3.0 && oHR > 0) {
+        } else if (efDelta <= -0.04 && oEF.count >= 2)
+            || (hrDelta >= 5.0 && oHR > 0 && (!hasEFComparison || efDelta <= -0.02)) {
             verdict = .easeUp
         } else if efDelta > 0.02 || hrDelta < -2.0 || oscDelta < -0.2 || vrDelta < -0.3 {
             verdict = .onTrack

@@ -85,23 +85,23 @@ struct DrillEvaluationCoreTests {
             readinessState: "productive",
             isIndoor: true
         )
-        // 5m indoor strides: 60s warmup + 3 x (10s ramp + 20s work + 40s easy jog) + 30s cooldown = 300s
+        // 5m indoor strides: 60s warmup + 3 x (12s ramp + 20s work + 40s easy jog) + 24s cooldown = 300s
         let start = Date(timeIntervalSince1970: 1_700_000_000)
-        // Build 10s buckets across 300s: ramp buckets sit at low 145 SPM, work buckets at 182 SPM
-        let buckets: [TelemetryBucket] = (0..<30).map { idx in
-            let offset = Double(idx) * 10.0
+        // Build 2s buckets across 300s: ramp buckets sit at low 145 SPM, work buckets at 182 SPM
+        let buckets: [TelemetryBucket] = (0..<150).map { idx in
+            let offset = Double(idx) * 2.0
             let isWorkWindow: Bool
             if offset >= 60.0 {
-                let cyclePos = (offset - 60.0).truncatingRemainder(dividingBy: 70.0)
-                let repIdx = Int((offset - 60.0) / 70.0)
-                isWorkWindow = repIdx < 3 && cyclePos >= 10.0 && cyclePos < 30.0
+                let cyclePos = (offset - 60.0).truncatingRemainder(dividingBy: 72.0)
+                let repIdx = Int((offset - 60.0) / 72.0)
+                isWorkWindow = repIdx < 3 && cyclePos >= 12.0 && cyclePos < 32.0
             } else {
                 isWorkWindow = false
             }
             return TelemetryBucket(
                 timestamp: start.addingTimeInterval(offset),
-                durationSeconds: 10.0,
-                distanceMeters: isWorkWindow ? 50.0 : 28.0,
+                durationSeconds: 2.0,
+                distanceMeters: isWorkWindow ? 10.0 : 5.6,
                 paceSecondsPerKm: isWorkWindow ? 200.0 : 357.0,
                 cadenceSPM: isWorkWindow ? 182.0 : 145.0,
                 heartRateBPM: isWorkWindow ? 162.0 : 132.0

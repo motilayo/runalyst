@@ -334,13 +334,13 @@ struct DrillScheduleCoreTests {
         #expect(summaryBoth.headline == "Target Ceiling & Floor Missed")
     }
 
-    @Test("Indoor Strides across all duration buckets inject 10s belt ramp, Easy Jog recovery, and exact totals")
+    @Test("Indoor Strides across all duration buckets inject 12s belt ramp, Easy Jog recovery, and exact totals")
     func testIndoorStridesAllDurationsAndProse() {
         let expected: [(mins: Int, warmup: Double, reps: Int, work: Double, rec: Double, cooldown: Double)] = [
-            (5, 60, 3, 20, 40, 30),
-            (10, 120, 4, 25, 55, 120),
-            (15, 240, 6, 25, 50, 150),
-            (20, 180, 8, 30, 70, 140)
+            (5, 60, 3, 20, 40, 24),
+            (10, 120, 4, 25, 55, 112),
+            (15, 240, 6, 25, 50, 138),
+            (20, 180, 8, 30, 70, 124)
         ]
 
         for entry in expected {
@@ -352,7 +352,7 @@ struct DrillScheduleCoreTests {
             )
             #expect(sched.isIndoor == true)
             #expect(sched.isWalkRecovery == false)
-            #expect(sched.rampLeadInSeconds == 10)
+            #expect(sched.rampLeadInSeconds == 12)
             #expect(sched.warmupSeconds == entry.warmup)
             #expect(sched.iterations == entry.reps)
             #expect(sched.workSeconds == entry.work)
@@ -364,14 +364,14 @@ struct DrillScheduleCoreTests {
             #expect(rampPhases.count == entry.reps)
             #expect(rampPhases.first?.id == "ramp_0")
             #expect(rampPhases.first?.name == "Ramp Up")
-            #expect(rampPhases.first?.durationSeconds == 10)
+            #expect(rampPhases.first?.durationSeconds == 12)
             #expect(sched.phases.contains { $0.name == "Easy Jog Recovery" })
             #expect(!sched.phases.contains { $0.name == "Walk" })
 
             #expect(!sched.shortWorkSummary.contains("ramp"))
             #expect(sched.shortWorkSummary == "\(entry.reps)x \(Int(entry.work))s")
             #expect(sched.shortRecoverySummary.contains("Easy Jog"))
-            #expect(sched.preciseStructureSummary.contains("10s ramp +"))
+            #expect(sched.preciseStructureSummary.contains("12s ramp +"))
 
             let prose = sched.generateStructureBreakdownProse()
             #expect(prose.contains("belt ramp"))
@@ -380,8 +380,8 @@ struct DrillScheduleCoreTests {
         }
     }
 
-    @Test("Indoor Strides respects readiness modulation and Indoor Cadence Pyramids trims 5s ramp from recovery")
-    func testIndoorStridesModulationAndIndoorCadencePyramids() {
+    @Test("All speed/cadence drills inject indoor belt ramp and Easy Jog recovery while respecting readiness modulation")
+    func testIndoorStridesModulationAndUniversalIndoorRampUps() {
         let deloadIndoorStrides = DrillScheduleCore.schedule(
             for: "strides",
             durationMinutes: 15,
@@ -390,10 +390,10 @@ struct DrillScheduleCoreTests {
         )
         #expect(deloadIndoorStrides.isIndoor == true)
         #expect(deloadIndoorStrides.isWalkRecovery == false)
-        #expect(deloadIndoorStrides.rampLeadInSeconds == 10)
+        #expect(deloadIndoorStrides.rampLeadInSeconds == 12)
         #expect(deloadIndoorStrides.iterations == 3)
         #expect(deloadIndoorStrides.recoverySeconds == 75.0)
-        #expect(deloadIndoorStrides.totalDurationSeconds == 720)
+        #expect(deloadIndoorStrides.totalDurationSeconds == 714)
 
         // Indoor Cadence Pyramids across productive durations + acuteFatigue 10m
         let durations = [5, 10, 15, 20]
@@ -416,16 +416,41 @@ struct DrillScheduleCoreTests {
             isIndoor: true
         )
         #expect(fatigueIndoorPyramids.rampLeadInSeconds == 5)
+        #expect(fatigueIndoorPyramids.isWalkRecovery == false)
         #expect(fatigueIndoorPyramids.recoverySeconds == 40.0)
         #expect(fatigueIndoorPyramids.totalDurationSeconds == 420)
 
-        // Other drills preserve outdoor timings while setting isIndoor = true
+        let fatigueIndoorRhythm = DrillScheduleCore.schedule(
+            for: "rhythm_intervals",
+            durationMinutes: 10,
+            readinessState: "acuteFatigue",
+            isIndoor: true
+        )
+        #expect(fatigueIndoorRhythm.rampLeadInSeconds == 5)
+        #expect(fatigueIndoorRhythm.isWalkRecovery == false)
+        #expect(fatigueIndoorRhythm.recoverySeconds == 40.0)
+        #expect(fatigueIndoorRhythm.totalDurationSeconds == 420)
+
+        // Rhythm Intervals (8s ramp) & Tempo Surges (10s ramp + Easy Jog, no Walk) indoors
         let indoorRhythm = DrillScheduleCore.schedule(for: "rhythm_intervals", durationMinutes: 10, isIndoor: true)
         let outdoorRhythm = DrillScheduleCore.schedule(for: "rhythm_intervals", durationMinutes: 10, isIndoor: false)
         #expect(indoorRhythm.isIndoor == true)
-        #expect(indoorRhythm.rampLeadInSeconds == 0)
+        #expect(indoorRhythm.isWalkRecovery == false)
+        #expect(indoorRhythm.rampLeadInSeconds == 8)
         #expect(indoorRhythm.totalDurationSeconds == outdoorRhythm.totalDurationSeconds)
         #expect(indoorRhythm.workSeconds == outdoorRhythm.workSeconds)
-        #expect(indoorRhythm.recoverySeconds == outdoorRhythm.recoverySeconds)
+        #expect(indoorRhythm.recoverySeconds == outdoorRhythm.recoverySeconds - 8.0)
+        #expect(indoorRhythm.shortRecoverySummary.contains("Easy Jog"))
+
+        let indoorTempo = DrillScheduleCore.schedule(for: "tempo_surges", durationMinutes: 10, isIndoor: true)
+        let outdoorTempo = DrillScheduleCore.schedule(for: "tempo_surges", durationMinutes: 10, isIndoor: false)
+        #expect(indoorTempo.isIndoor == true)
+        #expect(indoorTempo.isWalkRecovery == false)
+        #expect(indoorTempo.rampLeadInSeconds == 10)
+        #expect(indoorTempo.totalDurationSeconds == outdoorTempo.totalDurationSeconds)
+        #expect(indoorTempo.workSeconds == outdoorTempo.workSeconds)
+        #expect(indoorTempo.recoverySeconds == outdoorTempo.recoverySeconds - 10.0)
+        #expect(!indoorTempo.phases.contains { $0.name == "Walk" })
+        #expect(indoorTempo.phases.contains { $0.name == "Easy Jog Recovery" })
     }
 }

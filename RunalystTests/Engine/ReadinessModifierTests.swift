@@ -123,8 +123,9 @@ final class ReadinessModifierTests: XCTestCase {
         }
         runs.append(makeRun(daysAgo: 1, distanceKm: 8.0, durationMinutes: 50.0, tags: [FramboiseReadinessTag.cardiacDrift], now: now))
 
+        // Isolated cardiac drift stays .productive (advisory trigger only; does not escalate to .acuteFatigue alone)
         let assessment = ReadinessEvaluator.assess(runs: runs, now: now)
-        XCTAssertEqual(assessment.state, .acuteFatigue)
+        XCTAssertEqual(assessment.state, .productive)
         XCTAssertTrue(assessment.triggers.contains(.cardiacDrift))
     }
 
@@ -209,7 +210,9 @@ final class ReadinessModifierTests: XCTestCase {
         for day in [8, 12, 16, 20] {
             runs.append(makeRun(daysAgo: Double(day), distanceKm: 5.0, durationMinutes: 30.0, now: now))
         }
-        runs.append(makeRun(daysAgo: 1, distanceKm: 8.0, durationMinutes: 50.0, tags: [FramboiseReadinessTag.cardiacDrift], now: now))
+        // Genuine acute fatigue via consecutive hard days + cardiac drift
+        runs.append(makeRun(daysAgo: 2, distanceKm: 8.0, durationMinutes: 45.0, percentZone4: 0.45, type: "Tempo Run", now: now))
+        runs.append(makeRun(daysAgo: 1, distanceKm: 8.0, durationMinutes: 50.0, percentZone4: 0.45, type: "Intervals", tags: [FramboiseReadinessTag.cardiacDrift], now: now))
 
         let readiness = ReadinessEvaluator.assess(runs: runs, now: now)
         XCTAssertEqual(readiness.state, .acuteFatigue)
@@ -282,11 +285,27 @@ final class ReadinessModifierTests: XCTestCase {
         let engine = FramboiseEngine()
         let now = Date()
 
-        // 12 buckets: pace remains constant at 300 s/km, HR climbs from 135 to 148 BPM
-        var buckets: [BucketData] = []
+        // 1. Mild +6 BPM warmup climb (135 -> 148 across 12 buckets; ~6 BPM post-20% cold-start) is NOT drift
+        var warmupBuckets: [BucketData] = []
         for idx in 0..<12 {
             let hr = 135.0 + Double(idx) * 1.2
-            buckets.append(BucketData(
+            warmupBuckets.append(BucketData(
+                startTime: now.addingTimeInterval(Double(idx * 60)),
+                distanceMeters: 200,
+                durationSeconds: 60,
+                meanPaceSecPerKm: 300.0,
+                meanCadence: 162.0,
+                meanHR: hr
+            ))
+        }
+        let isWarmupDrift = await engine.detectCardiacDrift(buckets: warmupBuckets, paceSlope: 0.0)
+        XCTAssertFalse(isWarmupDrift)
+
+        // 2. Genuine >= 12 BPM outdoor drift (12.5 BPM rise post-20% cold-start) triggers outdoors, not indoors
+        var outdoorDriftBuckets: [BucketData] = []
+        for idx in 0..<12 {
+            let hr = 135.0 + Double(idx) * 2.5
+            outdoorDriftBuckets.append(BucketData(
                 startTime: now.addingTimeInterval(Double(idx * 60)),
                 distanceMeters: 200,
                 durationSeconds: 60,
@@ -296,11 +315,30 @@ final class ReadinessModifierTests: XCTestCase {
             ))
         }
 
-        let isDrift = await engine.detectCardiacDrift(buckets: buckets, paceSlope: 0.0)
-        XCTAssertTrue(isDrift)
+        let isOutdoorDrift = await engine.detectCardiacDrift(buckets: outdoorDriftBuckets, paceSlope: 0.0, isIndoor: false)
+        XCTAssertTrue(isOutdoorDrift)
 
-        let tags = await engine.generateFramboiseTags(cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: buckets)
+        let isIndoorBelow15 = await engine.detectCardiacDrift(buckets: outdoorDriftBuckets, paceSlope: 0.0, isIndoor: true)
+        XCTAssertFalse(isIndoorBelow15)
+
+        let tags = await engine.generateFramboiseTags(cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: outdoorDriftBuckets, isIndoor: false)
         XCTAssertTrue(tags.contains("cardiacDrift"))
+
+        // 3. >= 15 BPM indoor drift (16 BPM rise post-20% cold-start) triggers indoors
+        var indoorDriftBuckets: [BucketData] = []
+        for idx in 0..<12 {
+            let hr = 135.0 + Double(idx) * 3.2
+            indoorDriftBuckets.append(BucketData(
+                startTime: now.addingTimeInterval(Double(idx * 60)),
+                distanceMeters: 200,
+                durationSeconds: 60,
+                meanPaceSecPerKm: 300.0,
+                meanCadence: 162.0,
+                meanHR: hr
+            ))
+        }
+        let isIndoorDrift = await engine.detectCardiacDrift(buckets: indoorDriftBuckets, paceSlope: 0.0, isIndoor: true)
+        XCTAssertTrue(isIndoorDrift)
     }
 
     // MARK: - Streak & Volume Compression Tests

@@ -17,13 +17,15 @@ public struct WatchTrajectoryChartView: View {
     public var body: some View {
         VStack(spacing: 4) {
             headerRow
-                .padding(.horizontal, 2)
+                .padding(.leading, 6)
+                .padding(.trailing, 16)
 
             chartCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             recentSplitsRow
-                .padding(.horizontal, 2)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
         }
         .padding(.horizontal, 0)
         .padding(.vertical, 0)
@@ -193,18 +195,23 @@ public struct WatchTrajectoryChartView: View {
 
     private func splitChip(split: TrackLapSplit) -> some View {
         let tint = split.onTarget ? WatchColor.cadence : Color.secondary
-        return HStack(spacing: 2) {
+        return VStack(spacing: 1) {
             Text("L\(split.lapNumber)")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .font(.system(size: 9, weight: .bold, design: .rounded))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
             Text(split.splitFormatted)
-                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .font(.system(size: 11, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 3)
+        .padding(.vertical, 4)
         .background(split.onTarget ? WatchColor.cadence.opacity(0.14) : Color.white.opacity(0.07))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }

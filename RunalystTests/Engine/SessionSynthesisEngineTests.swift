@@ -122,17 +122,18 @@ final class SessionSynthesisEngineTests: XCTestCase {
 
         switch state {
         case .preRun(let session):
-            XCTAssertTrue(session.isTrimmed, "Drill should be trimmed to protect fatigued legs after cardiac drift")
-            XCTAssertEqual(session.primerPhasesDuration, "7 min", "Trimmed drill must display clean 7 min")
+            XCTAssertEqual(session.intent, .train, "Isolated cardiac drift steps down to Zone 2 Easy Aerobic (.train), not .recoveryFlush")
+            XCTAssertFalse(session.isTrimmed, "Isolated cardiac drift should step down to Zone 2 without trimming primer")
+            XCTAssertEqual(session.primerPhasesDuration, "15 min", "Standard Strides primer duration should be preserved")
             XCTAssertFalse(session.primerTargetCadence.contains("(Adapted)"), "Target cadence must be clean without (Adapted)")
             XCTAssertTrue(
-                session.sessionTitle.contains("Recovery") || session.sessionTitle.contains("Base") || session.sessionTitle.contains("Aerobic"),
-                "Prescription must downgrade to active recovery or easy base"
+                session.sessionTitle.contains("Easy Aerobic Base") || session.sessionTitle.contains("Zone 2"),
+                "Prescription must step down to Zone 2 Easy Aerobic Base: \(session.sessionTitle)"
             )
-            XCTAssertTrue(session.hrCap.contains("< 145 BPM") || session.hrCap.contains("< 152 BPM") || session.hrCap.contains("< 135 BPM"))
+            XCTAssertTrue(session.hrCap.contains("< 150 BPM") || session.hrCap.contains("< 152 BPM"), "Unexpected HR cap: \(session.hrCap)")
             XCTAssertTrue(
-                session.groundedRationale.localizedCaseInsensitiveContains("drift") || session.groundedRationale.localizedCaseInsensitiveContains("fatigue"),
-                "Rationale should cite cardiac drift or fatigue: \(session.groundedRationale)"
+                session.groundedRationale.localizedCaseInsensitiveContains("drift"),
+                "Rationale should cite cardiac drift: \(session.groundedRationale)"
             )
         case .completedToday:
             XCTFail("Expected .preRun state for yesterday's workout")
@@ -178,15 +179,16 @@ final class SessionSynthesisEngineTests: XCTestCase {
             XCTAssertFalse(completedRun.distanceFormatted.isEmpty)
             XCTAssertFalse(completedRun.letterGrade.isEmpty)
 
-            // 2. Verify tomorrow's session promotes and adapts
+            // 2. Verify tomorrow's session steps down to Zone 2 Easy Aerobic Base after single Fartlek
+            XCTAssertEqual(tomorrowSession.intent, .train, "Single Fartlek steps tomorrow down to Zone 2 Easy Aerobic (.train), not .recoveryFlush")
             XCTAssertTrue(
-                tomorrowSession.sessionTitle.contains("Recovery") || tomorrowSession.sessionTitle.contains("Flush"),
-                "Tomorrow should be downgraded to an active recovery flush after today's fartlek"
+                tomorrowSession.sessionTitle.contains("Easy Aerobic Base") || tomorrowSession.sessionTitle.contains("Zone 2"),
+                "Tomorrow should step down to Zone 2 Easy Aerobic Base after today's fartlek: \(tomorrowSession.sessionTitle)"
             )
-            XCTAssertTrue(tomorrowSession.isTrimmed, "Tomorrow's drill must be trimmed to protect legs")
-            XCTAssertEqual(tomorrowSession.primerPhasesDuration, "7 min")
+            XCTAssertFalse(tomorrowSession.isTrimmed, "Tomorrow's drill should not be trimmed after single Fartlek")
+            XCTAssertEqual(tomorrowSession.primerPhasesDuration, "15 min")
             XCTAssertFalse(tomorrowSession.primerTargetCadence.contains("(Adapted)"))
-            XCTAssertTrue(tomorrowSession.hrCap.contains("< 135 BPM") || tomorrowSession.hrCap.contains("< 145 BPM"))
+            XCTAssertTrue(tomorrowSession.hrCap.contains("< 150 BPM") || tomorrowSession.hrCap.contains("< 152 BPM"))
 
             // 3. Verify microcycle starts after Tomorrow (since the hero card is already Tomorrow's Session)
             let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -298,8 +300,8 @@ final class SessionSynthesisEngineTests: XCTestCase {
         let ref = SessionSynthesisEngine.relativeWorkoutReference(for: thursday, relativeTo: saturday, workoutType: "Fartlek")
         XCTAssertEqual(ref, "Thursday's Fartlek", "Run on Thursday Oct 15 viewed on Saturday Oct 17 must reference Thursday's Fartlek, never Yesterday's")
 
-        // Also test rationale synthesis
-        let thursdayRun = makeRun(
+        // 1. 55.7h-old drift (Oct 15 08:30 -> Oct 17 16:12) is expired past the strict 48h window
+        let expiredThursdayRun = makeRun(
             date: thursday,
             duration: 2400.0,
             distanceMeters: 6500.0,
@@ -309,8 +311,40 @@ final class SessionSynthesisEngineTests: XCTestCase {
             framboiseTags: ["cardiacDrift"]
         )
 
+        let expiredState = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [expiredThursdayRun],
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: saturday
+        )
+
+        switch expiredState {
+        case .preRun(let session):
+            XCTAssertNil(session.readinessTriggerLead, "Drift older than 48h (55.7h) must expire and not trigger drift step-down")
+            XCTAssertFalse(session.groundedRationale.localizedCaseInsensitiveContains("drift"))
+        case .completedToday:
+            XCTFail("Expected .preRun state")
+        }
+
+        // 2. 46.2h-old drift (Oct 15 18:00 -> Oct 17 16:12) is within 48h and cites Thursday's Fartlek
+        comps.day = 15
+        comps.hour = 18
+        comps.minute = 0
+        let thursdayEvening = try XCTUnwrap(calendar.date(from: comps))
+
+        let activeThursdayRun = makeRun(
+            date: thursdayEvening,
+            duration: 2400.0,
+            distanceMeters: 6500.0,
+            workingAvgCadence: 156.0,
+            workingAvgHeartRate: 165.0,
+            detectedTypeRaw: "Fartlek",
+            framboiseTags: ["cardiacDrift"]
+        )
+
         let state = SessionSynthesisEngine.evaluateDailyState(
-            runRecords: [thursdayRun],
+            runRecords: [activeThursdayRun],
             activeGoal: "Base Building",
             experienceLevel: "Intermediate",
             useMetric: true,
@@ -1084,7 +1118,7 @@ final class SessionSynthesisEngineTests: XCTestCase {
         XCTAssertEqual(bandFatigue, "159–165 SPM", "Acute fatigue must be -1 to +5 SPM")
 
         let bandDeload = SessionSynthesisEngine.targetCadenceBand(for: .strides, state: .deload, baseCadence: base)
-        XCTAssertEqual(bandDeload, "170–178 SPM", "Deload strides must be +10 to +18 SPM")
+        XCTAssertEqual(bandDeload, "162–168 SPM", "Deload cadence must be +2 to +8 SPM")
 
         // Cross-goal consistency: 10K vs Base Building vs 5K vs Polarized fallback
         let goals = ["5K", "10K", "Half Marathon", "Base Building", "Marathon"]
@@ -1766,6 +1800,66 @@ final class SessionSynthesisEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPreRunState_StaleLegacyCardiacDriftTagIgnoredWhenLiveSplitsShowNoDrift() {
+        let calendar = Calendar.current
+        let now = Date()
+        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else {
+            XCTFail("Failed to construct date")
+            return
+        }
+
+        // Legacy run on disk carries stale "cardiacDrift" tag from old >= 6 BPM rule,
+        // but persisted splits (count >= 2) show only +6 BPM normal warmup lag (140 -> 146 after split 0)
+        let yesterdayRun = makeRun(
+            date: yesterday,
+            duration: 1800.0,
+            distanceMeters: 5000.0,
+            workingAvgCadence: 160.0,
+            workingAvgHeartRate: 142.0,
+            detectedTypeRaw: "Easy Run",
+            framboiseTags: ["cardiacDrift"]
+        )
+        let splits = [
+            RunSplit(index: 1, distanceMeters: 1000, durationSeconds: 360, paceSecondsPerKm: 360, avgHeartRate: 136, avgCadence: 160, elevationGainMeters: 0),
+            RunSplit(index: 2, distanceMeters: 1000, durationSeconds: 360, paceSecondsPerKm: 360, avgHeartRate: 140, avgCadence: 160, elevationGainMeters: 0),
+            RunSplit(index: 3, distanceMeters: 1000, durationSeconds: 360, paceSecondsPerKm: 360, avgHeartRate: 146, avgCadence: 160, elevationGainMeters: 0)
+        ]
+        yesterdayRun.signature = RunSignature(
+            classification: "Easy Run",
+            confidence: 0.95,
+            probabilities: [:],
+            anomalies: [],
+            cadenceFloor: 150,
+            phaseSegments: [],
+            dataSource: "wrist",
+            isIndoor: false,
+            needsInclineReview: false,
+            splits: splits
+        )
+
+        let readiness = ReadinessEvaluator.assess(runRecords: [yesterdayRun], now: now)
+        XCTAssertEqual(readiness.state, .productive)
+        XCTAssertFalse(readiness.triggers.contains(.cardiacDrift), "Live split math must override stale legacy cardiacDrift tag")
+
+        let state = SessionSynthesisEngine.evaluateDailyState(
+            runRecords: [yesterdayRun],
+            activeGoal: "10K Race",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            now: now
+        )
+
+        switch state {
+        case .preRun(let session):
+            XCTAssertNil(session.readinessTriggerLead, "Stale legacy cardiacDrift tag must be ignored when splits show no drift")
+            XCTAssertFalse(session.groundedRationale.localizedCaseInsensitiveContains("drift"))
+            XCTAssertFalse(session.sessionTitle.contains("Recovery Flush"))
+        case .completedToday:
+            XCTFail("Expected .preRun state")
+        }
+    }
+
     func testTemplateSessionForWeekday_NonBaseGoals_PopulatesNonNilPaceBand() {
         let nonBaseGoals = ["5K", "10K", "Half Marathon", "Marathon"]
         let profile = RunnerProfile(
@@ -1861,19 +1955,19 @@ final class SessionSynthesisEngineTests: XCTestCase {
         let calendar = Calendar.current
         let now = calendar.date(bySettingHour: 17, minute: 0, second: 0, of: Date()) ?? Date()
 
-        // Runner logs 2 easy runs today totaling 65 minutes (> 3000s cumulative load threshold)
+        // Runner logs 2 easy runs today totaling 80 minutes (>= 4500s cumulative load threshold)
         let morningRun = makeRun(
             date: calendar.date(bySettingHour: 8, minute: 0, second: 0, of: now) ?? now.addingTimeInterval(-9 * 3600),
-            duration: 1800.0,
-            distanceMeters: 4500.0,
+            duration: 2400.0,
+            distanceMeters: 6000.0,
             workingAvgCadence: 156.0,
             workingAvgHeartRate: 142.0,
             detectedTypeRaw: "Easy Run"
         )
         let afternoonRun = makeRun(
             date: calendar.date(bySettingHour: 15, minute: 30, second: 0, of: now) ?? now.addingTimeInterval(-1.5 * 3600),
-            duration: 2100.0,
-            distanceMeters: 5200.0,
+            duration: 2400.0,
+            distanceMeters: 6000.0,
             workingAvgCadence: 155.0,
             workingAvgHeartRate: 144.0,
             detectedTypeRaw: "Easy Run"
@@ -1892,12 +1986,13 @@ final class SessionSynthesisEngineTests: XCTestCase {
             XCTFail("Expected .completedToday state when two runs logged today satisfy workout day")
         case .completedToday(let completedRun, let tomorrowSession):
             XCTAssertEqual(completedRun.allCompletedRunsToday.count, 2)
-            // Cumulative load > 3000s triggers wasHardSession for tomorrow
+            // Cumulative load >= 4500s triggers Zone 2 step-down for tomorrow (not Zone 1 Recovery Flush)
+            XCTAssertEqual(tomorrowSession.intent, .train)
             XCTAssertTrue(
-                tomorrowSession.sessionTitle.contains("Recovery Flush"),
-                "Tomorrow should downgrade to Recovery Flush following two runs totaling 65 min: \(tomorrowSession.sessionTitle)"
+                tomorrowSession.sessionTitle.contains("Zone 2 Easy Aerobic Base"),
+                "Tomorrow should step down to Zone 2 Easy Aerobic Base following two runs totaling 80 min: \(tomorrowSession.sessionTitle)"
             )
-            XCTAssertTrue(tomorrowSession.isTrimmed)
+            XCTAssertFalse(tomorrowSession.isTrimmed)
             XCTAssertTrue(
                 tomorrowSession.readinessTriggerLead?.contains("2 sessions generated substantial cumulative training load") ?? false,
                 "readinessTriggerLead should cite 2 sessions cumulative load: \(String(describing: tomorrowSession.readinessTriggerLead))"

@@ -67,14 +67,14 @@ final class CrossSurfaceIdempotencyTests: XCTestCase {
         )
 
         let workoutsSession = workoutsState.activeSession
-        XCTAssertEqual(workoutsSession.intent, .recoveryFlush, "Fatigue/drift must lock into .recoveryFlush, not .train or .fullRest")
-        XCTAssertEqual(workoutsSession.durationBand, "27 Min")
-        XCTAssertEqual(workoutsSession.mainRunDurationMinutes, 20)
-        XCTAssertEqual(workoutsSession.totalDurationMinutes, 27)
+        XCTAssertEqual(workoutsSession.intent, .train, "Isolated cardiac drift steps down to Zone 2 Easy Aerobic (.train), not .recoveryFlush or .fullRest")
+        XCTAssertEqual(workoutsSession.durationBand, "50 Min")
+        XCTAssertEqual(workoutsSession.mainRunDurationMinutes, 35)
+        XCTAssertEqual(workoutsSession.totalDurationMinutes, 50)
         XCTAssertFalse(workoutsSession.paceBand.isEmpty)
 
         // 2. Surface 2: Training Zone Engine Prescription (Powers Dashboard Glass-Box & Targets)
-        let profile = RunnerProfile.compute(from: runs)
+        let profile = RunnerProfile.compute(from: runs, trainingGoal: goal, experienceLevel: level, now: now)
         let tzInput = TrainingZoneInput(
             baselinePaceSec: yesterdayFartlek.workingAvgPace,
             workoutPaceSec: yesterdayFartlek.workingAvgPace,
@@ -109,7 +109,7 @@ final class CrossSurfaceIdempotencyTests: XCTestCase {
         XCTAssertEqual(todaySchedule.planned.title, workoutsSession.sessionTitle, "Chat planned session title must match Workouts tab")
         XCTAssertEqual(todaySchedule.planned.minutesHigh, workoutsSession.totalDurationMinutes, "Chat planned minutes must match Workouts tab")
         XCTAssertEqual(todaySchedule.planned.paceBand, workoutsSession.paceBand, "Chat planned pace band must match Workouts tab")
-        XCTAssertEqual(todaySchedule.planned.intent, .recoveryFlush, "Chat planned intent must be .recoveryFlush")
+        XCTAssertEqual(todaySchedule.planned.intent, .train, "Chat planned intent must match Zone 2 step-down (.train)")
 
         // 4. Compact Summary Token Parity
         let compactSummary = TrainingCalendar.formatCompactScheduleSummary(days: [todaySchedule])

@@ -352,4 +352,76 @@ struct FramboiseCoreTests {
         #expect(abs(averages.workingCadence - 149.0) < 0.001)
         #expect(averages.workingDistance == 200.0)
     }
+
+    @Test("detectCardiacDrift skips intervals/tempo, ignores HR-free paceSlope, skips 20% cold-start, and enforces indoor 12/15 BPM threshold")
+    func testDetectCardiacDriftRecalibration() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func makeBuckets(hrs: [Double], paces: [Double]) -> [TelemetryBucket] {
+            zip(hrs, paces).enumerated().map { idx, pair in
+                TelemetryBucket(
+                    timestamp: now.addingTimeInterval(Double(idx) * 60.0),
+                    durationSeconds: 60.0,
+                    distanceMeters: (60.0 / pair.1) * 1000.0,
+                    paceSecondsPerKm: pair.1,
+                    cadenceSPM: 160.0,
+                    heartRateBPM: pair.0
+                )
+            }
+        }
+
+        // 1. +12 BPM drift (skipping 20% cold-start = first 2 of 10 buckets)
+        let drift12Buckets = makeBuckets(
+            hrs: [125, 125, 140, 140, 140, 140, 152, 152, 152, 152],
+            paces: Array(repeating: 360.0, count: 10)
+        )
+        #expect(FramboiseCore.detectCardiacDrift(buckets: drift12Buckets, paceSlope: 0.0, isIndoor: false, isIntervalOrTempo: false) == true)
+        #expect(FramboiseCore.detectCardiacDrift(buckets: drift12Buckets, paceSlope: 0.0, isIndoor: true, isIntervalOrTempo: false) == false)
+        #expect(FramboiseCore.detectCardiacDrift(buckets: drift12Buckets, paceSlope: 0.0, isIndoor: false, isIntervalOrTempo: true) == false)
+
+        let tagsOutdoor12 = FramboiseCore.generateFramboiseTags(
+            cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: drift12Buckets, isIndoor: false, isIntervalOrTempo: false
+        )
+        #expect(tagsOutdoor12.contains("cardiacDrift"))
+
+        let tagsInterval = FramboiseCore.generateFramboiseTags(
+            cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: drift12Buckets, isIndoor: false, isIntervalOrTempo: true
+        )
+        #expect(!tagsInterval.contains("cardiacDrift"))
+
+        let tagsIndoor12 = FramboiseCore.generateFramboiseTags(
+            cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: drift12Buckets, isIndoor: true, isIntervalOrTempo: false
+        )
+        #expect(!tagsIndoor12.contains("cardiacDrift"))
+
+        // 2. +15 BPM triggers indoors
+        let drift15Buckets = makeBuckets(
+            hrs: [125, 125, 140, 140, 140, 140, 155, 155, 155, 155],
+            paces: Array(repeating: 360.0, count: 10)
+        )
+        #expect(FramboiseCore.detectCardiacDrift(buckets: drift15Buckets, paceSlope: 0.0, isIndoor: true, isIntervalOrTempo: false) == true)
+        let tagsIndoor15 = FramboiseCore.generateFramboiseTags(
+            cv: 0.02, slope: 0.0, deadStopsCount: 0, buckets: drift15Buckets, isIndoor: true, isIntervalOrTempo: false
+        )
+        #expect(tagsIndoor15.contains("cardiacDrift"))
+
+        // 3. Ignores HR-free paceSlope > 0.225 (mechanical fatigue without HR rise)
+        let flatHRDecelBuckets = makeBuckets(
+            hrs: Array(repeating: 142.0, count: 10),
+            paces: [350, 352, 354, 356, 358, 360, 362, 364, 366, 368]
+        )
+        #expect(FramboiseCore.detectCardiacDrift(buckets: flatHRDecelBuckets, paceSlope: 0.50, isIndoor: false, isIntervalOrTempo: false) == false)
+        let hrFreeTags = FramboiseCore.generateFramboiseTags(
+            cv: 0.03, slope: 0.50, deadStopsCount: 0, buckets: flatHRDecelBuckets, isIndoor: false, isIntervalOrTempo: false
+        )
+        #expect(hrFreeTags.contains("fatigueDrift"))
+        #expect(!hrFreeTags.contains("cardiacDrift"))
+
+        // 4. Skips 20% cold-start lag so low initial HR doesn't inflate drift (+8 BPM true rise < 12 BPM)
+        let coldStartLagBuckets = makeBuckets(
+            hrs: [110, 115, 142, 142, 142, 142, 150, 150, 150, 150],
+            paces: Array(repeating: 360.0, count: 10)
+        )
+        #expect(FramboiseCore.detectCardiacDrift(buckets: coldStartLagBuckets, paceSlope: 0.0, isIndoor: false, isIntervalOrTempo: false) == false)
+    }
 }

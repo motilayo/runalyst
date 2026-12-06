@@ -945,15 +945,22 @@ class HealthKitManager: ObservableObject {
             ).count
             return max(0, rawMainCount - mainBucketsForClassification.count)
         }()
+        let effectiveIsIndoor = (matchedDrillIntent?.isIndoor == true) ? true : isIndoor
+        let lowerClassification = classification.lowercased()
+        let isIntervalOrTempo = lowerClassification.contains("interval")
+            || lowerClassification.contains("tempo")
+            || lowerClassification.contains("fartlek")
+            || lowerClassification.contains("pyramid")
+            || lowerClassification.contains("hill")
         let tagSourceBuckets = shouldClassifyMainSlice ? mainBucketsForClassification : trimmed
         var tags = await engine.generateFramboiseTags(
             cv: classCV,
             slope: classSlope,
             deadStopsCount: tagDeadStopsCount,
             buckets: tagSourceBuckets,
-            isIndoor: isIndoor
+            isIndoor: effectiveIsIndoor,
+            isIntervalOrTempo: isIntervalOrTempo
         )
-        let effectiveIsIndoor = (matchedDrillIntent?.isIndoor == true) ? true : isIndoor
         if let matchedDrill = matchedDrillIntent {
             if workout != nil {
                 WorkoutBridge.markIntentMatched(workoutID: hkWorkoutID, drillTitle: matchedDrill.drillTitle, workoutDate: workoutStartDate)

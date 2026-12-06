@@ -67,10 +67,10 @@ public struct PacingEventFeedbackSpec: Sendable, Equatable {
         case .calibrationComplete(let target, _):
             let paceStr: String
             if useMetricSystem {
-                paceStr = AdaptivePacingCore.formatMinutesSeconds(target)
+                paceStr = AdaptivePacingCore.formatSpokenDuration(target)
             } else {
                 let targetMile = Int((Double(target) * 1.609344).rounded())
-                paceStr = AdaptivePacingCore.formatMinutesSeconds(targetMile)
+                paceStr = AdaptivePacingCore.formatSpokenDuration(targetMile)
             }
             self.init(
                 haptic: .success,
@@ -135,7 +135,7 @@ public struct PacingEventFeedbackSpec: Sendable, Equatable {
                 accentToken: .vibrantGreen
             )
         case .splitMilestone(let index, let pace):
-            let paceText = AdaptivePacingCore.formatMinutesSeconds(pace)
+            let paceText = AdaptivePacingCore.formatSpokenDuration(pace)
             let unitStr = useMetricSystem ? "Kilometer" : "Mile"
             self.init(
                 haptic: .success,
@@ -162,9 +162,9 @@ public struct PacingEventFeedbackSpec: Sendable, Equatable {
         case .stepTransition(let title, let targetCadenceSPM):
             if title == "Ramp Up" {
                 self.init(
-                    haptic: .subtleConfirmation,
-                    voiceCueText: "Ramp up speed.",
-                    accentToken: .neutral
+                    haptic: .directionUp,
+                    voiceCueText: "Speed up the belt.",
+                    accentToken: .recoverAmber
                 )
             } else {
                 let voiceCue: String = {
@@ -179,6 +179,18 @@ public struct PacingEventFeedbackSpec: Sendable, Equatable {
                     accentToken: targetCadenceSPM != nil ? .vibrantGreen : .neutral
                 )
             }
+        case .stepSlowDownWarning(let secondsRemaining):
+            self.init(
+                haptic: .directionDown,
+                voiceCueText: "Slow the belt in \(secondsRemaining).",
+                accentToken: .recoverAmber
+            )
+        case .stepReadyWarning(let nextTitle, let secondsRemaining):
+            self.init(
+                haptic: .subtleConfirmation,
+                voiceCueText: "\(nextTitle) in \(secondsRemaining).",
+                accentToken: .electricBlue
+            )
         case .segmentTransition(_, let toTitle, let toDurationMinutes, let hrCeilingBPM):
             let durationPart: String = {
                 guard toDurationMinutes > 0 else { return "" }

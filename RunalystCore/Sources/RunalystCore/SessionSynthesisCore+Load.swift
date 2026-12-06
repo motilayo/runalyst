@@ -85,9 +85,9 @@ extension SessionSynthesisCore {
                 || dt.contains("tempo")
                 || dt.contains("fartlek")
                 || dt.contains("long")
-            return isQualityType || run.percentZone4 >= 0.20
+            return isQualityType || run.percentZone4 >= 0.35
         }
-        let hasLongDuration = totalDuration >= 3000.0
+        let hasLongDuration = totalDuration >= 4500.0
         let hasHighIntensityOrLongDuration = hasQuality || hasLongDuration
         return CumulativeDailyLoad(
             totalDurationSeconds: totalDuration,
