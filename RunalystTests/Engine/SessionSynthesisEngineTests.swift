@@ -2338,6 +2338,88 @@ final class SessionSynthesisEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testDailyTrainingStateStore_CacheKeyTracksIsIndoorPreferredAndDefaults() {
+        let defaults = UserDefaults.standard
+        let origIndoor = defaults.object(forKey: "preferredWorkoutIsIndoor")
+        defer {
+            if let origIndoor {
+                defaults.set(origIndoor, forKey: "preferredWorkoutIsIndoor")
+            } else {
+                defaults.removeObject(forKey: "preferredWorkoutIsIndoor")
+            }
+            DailyTrainingStateStore.shared.invalidate()
+            WatchCalibrationBridge.shared.clearPersistedContext()
+        }
+
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: Date()) ?? Date()
+        let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: now) ?? now.addingTimeInterval(-172800)
+        let runs = [makeRun(date: twoDaysAgo, duration: 2400.0, distanceMeters: 6000.0)]
+
+        defaults.set(false, forKey: "preferredWorkoutIsIndoor")
+        DailyTrainingStateStore.shared.invalidate()
+        WatchCalibrationBridge.shared.clearPersistedContext()
+
+        // 1. Explicit isIndoorPreferred: false populates cache and publishes false
+        _ = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: false,
+            now: now
+        )
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.isIndoorPreferred, false)
+
+        // 2. Explicit isIndoorPreferred: true with identical runs/date/goal must miss cache and publish true
+        _ = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: true,
+            now: now
+        )
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.isIndoorPreferred, true)
+
+        // 3. Same isIndoorPreferred: true hits cache without re-publishing
+        WatchCalibrationBridge.shared.clearPersistedContext()
+        _ = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: true,
+            now: now
+        )
+        XCTAssertNil(WatchCalibrationBridge.shared.lastPublishedContext)
+
+        // 4. Nil isIndoorPreferred resolves UserDefaults("preferredWorkoutIsIndoor") == false and misses cache
+        defaults.set(false, forKey: "preferredWorkoutIsIndoor")
+        _ = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: nil,
+            now: now
+        )
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.isIndoorPreferred, false)
+
+        // 5. Toggling UserDefaults("preferredWorkoutIsIndoor") to true with nil param misses cache and publishes true
+        defaults.set(true, forKey: "preferredWorkoutIsIndoor")
+        _ = DailyTrainingStateStore.shared.resolveState(
+            runRecords: runs,
+            activeGoal: "Base Building",
+            experienceLevel: "Intermediate",
+            useMetric: true,
+            isIndoorPreferred: nil,
+            now: now
+        )
+        XCTAssertEqual(WatchCalibrationBridge.shared.lastPublishedContext?.isIndoorPreferred, true)
+    }
+
+    @MainActor
     func testEvaluateDailyState_AttachesSessionPlanAcrossPrimerCompletedAndCompletedTodayStates() {
         let calendar = Calendar.current
         let now = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: Date()) ?? Date()

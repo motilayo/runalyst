@@ -34,7 +34,8 @@ struct WorkoutsView: View {
             activeGoal: trainingGoal,
             experienceLevel: profile.experienceLevel,
             useMetric: useMetricSystem,
-            userHeightCm: profile.userHeightCm
+            userHeightCm: profile.userHeightCm,
+            isIndoorPreferred: preferredWorkoutIsIndoor
         )
     }
 

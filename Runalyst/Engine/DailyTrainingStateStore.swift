@@ -19,6 +19,7 @@ final class DailyTrainingStateStore {
         let targetFinishTimeSeconds: Double
         let targetDaysPerWeek: Int
         let preferredLongRunWeekday: Int
+        let isIndoorPreferred: Bool
         let subjectiveDistress: Bool
     }
 
@@ -47,6 +48,7 @@ final class DailyTrainingStateStore {
         let targetFinishTimeSeconds = defaults.double(forKey: "targetFinishTimeSeconds")
         let targetDaysPerWeek = defaults.integer(forKey: "targetDaysPerWeek")
         let preferredLongRunWeekday = defaults.integer(forKey: "preferredLongRunWeekday")
+        let resolvedIsIndoor = isIndoorPreferred ?? defaults.bool(forKey: "preferredWorkoutIsIndoor")
 
         let key = CacheKey(
             dayStart: dayStart,
@@ -59,6 +61,7 @@ final class DailyTrainingStateStore {
             targetFinishTimeSeconds: targetFinishTimeSeconds,
             targetDaysPerWeek: targetDaysPerWeek,
             preferredLongRunWeekday: preferredLongRunWeekday,
+            isIndoorPreferred: resolvedIsIndoor,
             subjectiveDistress: subjectiveDistress
         )
 
@@ -73,7 +76,7 @@ final class DailyTrainingStateStore {
             useMetric: useMetric,
             userHeightCm: userHeightCm,
             subjectiveDistress: subjectiveDistress,
-            isIndoorPreferred: isIndoorPreferred,
+            isIndoorPreferred: resolvedIsIndoor,
             forceWatchTransfer: forceWatchPublish,
             now: now
         )
