@@ -207,6 +207,18 @@ struct PrescribedDailySession: Sendable, Equatable {
         set { mainSessionTemplateId = newValue }
     }
 
+    /// Pure presentation coherence adapter forwarding prescription dimensions to `RunalystCore`.
+    var directivePresentation: SessionDirectivePresentation {
+        SessionDirectivePresentation(
+            intent: intent,
+            sessionTitle: sessionTitle,
+            durationBand: durationBand,
+            paceBand: paceBand,
+            hrCap: hrCap,
+            groundedRationale: groundedRationale
+        )
+    }
+
     /// Converts this prescribed daily session into a pure `PlannedSessionSpec` for RunalystCore and watch calibration.
     public func toPlannedSessionSpec() -> PlannedSessionSpec {
         let minutes = isRestDay ? 0 : (completedPrimerRun != nil ? remainingDurationMinutes : totalDurationMinutes)

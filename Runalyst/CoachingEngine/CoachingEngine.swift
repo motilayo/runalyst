@@ -314,6 +314,10 @@ class CoachingEngine {
             - You are an experienced, trusted personal running coach speaking directly to the runner ("you").
             - Write in natural, concise, plain English. Avoid robotic phrasing, dramatic metaphors, or philosophical lecturing.
             - Purpose: Deliver an immediate coaching verdict and clear action for what to do next.
+            - Strictly align both the headline and body with DIRECTIVE:
+              - If DIRECTIVE starts with PRIORITY_FULL_REST: use a rest headline like 'Full Rest Day', advise zero running, and focus the second sentence on recovery and adaptation (never running form cues).
+              - If DIRECTIVE starts with PRIORITY_RECOVERY_FLUSH: use a recovery headline like 'Active Recovery' and emphasize easy conversational effort.
+              - If DIRECTIVE starts with PRIORITY_TRAIN: align the headline with the prescribed session in DIRECTIVE and never advise full rest.
             - Direct Verdict & Action: Lead immediately with the core directive in the very first sentence (e.g. advise full rest, easy recovery jog, or specific session).
             - Follow with exactly one brief physiological reason or tactical focus cue in the second sentence.
             - strictly_follow_the_DIRECTIVE_for_tone_and_drill_selection.
@@ -396,10 +400,22 @@ class CoachingEngine {
 
     static func fallbackDashboardInsight(for timeFrame: String, directiveContext: String) -> DashboardFatigueInsight {
         if timeFrame == "7 Days" {
-            return DashboardFatigueInsight(
-                headline: String(localized: "Ready for Next Run"),
-                body: String(localized: "Your recent runs show solid consistency. For your next run, focus on keeping your effort controlled and your turnover light.")
-            )
+            if directiveContext.contains("PRIORITY_FULL_REST") {
+                return DashboardFatigueInsight(
+                    headline: String(localized: "Full Rest Day"),
+                    body: String(localized: "Take a full rest day with zero running today. Giving your body time off lets your tissues and aerobic system absorb recent training.")
+                )
+            } else if directiveContext.contains("PRIORITY_RECOVERY_FLUSH") {
+                return DashboardFatigueInsight(
+                    headline: String(localized: "Active Recovery"),
+                    body: String(localized: "Keep today's run very light at an easy conversational effort. A gentle flush promotes blood flow while keeping physiological strain low.")
+                )
+            } else {
+                return DashboardFatigueInsight(
+                    headline: String(localized: "Ready for Next Run"),
+                    body: String(localized: "Your recent runs show solid consistency. For your next run, focus on keeping your effort controlled and your turnover light.")
+                )
+            }
         } else if timeFrame == "30 Days" {
             if directiveContext.contains("TRAJECTORY_BUILDING_BASE") {
                 return DashboardFatigueInsight(
