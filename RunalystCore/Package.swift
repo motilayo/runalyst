@@ -22,6 +22,7 @@ let package = Package(
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "RunalystCore",
+            exclude: ["README.md"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
@@ -29,6 +30,7 @@ let package = Package(
         .testTarget(
             name: "RunalystCoreTests",
             dependencies: ["RunalystCore"],
+            exclude: ["README.md"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
