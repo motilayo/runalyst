@@ -104,6 +104,17 @@ For deep dives into Runalyst specifications, architecture, and governance:
 - **[Product Blueprint](docs/BLUEPRINT.md)**: Walter's Hierarchy of Needs, Sweaty Hands UX, and the "Thick Client, Thin AI" manifesto.
 - **[Contributing](CONTRIBUTING.md)**: OpenSpec development, subagent delegation hierarchy, and PR requirements.
 
+## Architecture & EGM Directory Index
+
+External Goldfish Memory (EGM) directory READMEs document each layer's ownership, public interfaces, invariants, and verification commands:
+
+| Layer | EGM READMEs | Scope & Responsibility |
+| :--- | :--- | :--- |
+| **Layer 1 — Core** | [`RunalystCore/README.md`](RunalystCore/README.md) ([Sources](RunalystCore/Sources/RunalystCore/README.md) \| [Tests](RunalystCore/Tests/RunalystCoreTests/README.md)) | Pure sans-I/O sports-science engine (`Foundation` only) and deterministic Crucible unit tests. |
+| **Layer 2 — iOS Foundry** | [`Runalyst/README.md`](Runalyst/README.md) ([Models](Runalyst/Models/README.md), [Engine](Runalyst/Engine/README.md), [Managers](Runalyst/Managers/README.md), [Services](Runalyst/Services/README.md), [Shared](Runalyst/Shared/README.md), [CoachingEngine](Runalyst/CoachingEngine/README.md), [LiveCoach](Runalyst/LiveCoach/README.md), [Intents](Runalyst/Intents/README.md), [Utilities](Runalyst/Utilities/README.md), [Debug](Runalyst/Debug/README.md), [Views](Runalyst/Views/README.md)) | Heavy iOS infrastructure: SwiftData schemas, HealthKit/WatchConnectivity sync, FoundationModels coaching, Live Activities, App Intents, and hollow SwiftUI views. |
+| **Layer 3 — Companion & Verification** | [`RunalystWatch/README.md`](RunalystWatch/README.md), [`RunalystWidgets/README.md`](RunalystWidgets/README.md), [`RunalystTests/README.md`](RunalystTests/README.md) | Standalone watchOS workout app, WidgetKit/Live Activity extensions, and Foundry integration/veracity tests. |
+| **Layer 4 — Tooling, Docs & Web** | [`docs/README.md`](docs/README.md), [`scripts/README.md`](scripts/README.md), [`ci_scripts/README.md`](ci_scripts/README.md), [`website/README.md`](website/README.md) | Architecture specs & ADRs, ML training & media scripts, Xcode Cloud CI scripts, and marketing/privacy static site. |
+
 ## Repository Structure
 
 ```
