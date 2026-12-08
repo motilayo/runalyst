@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import RunalystCore
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -549,5 +550,89 @@ final class CoachingEngineDataTests: XCTestCase {
 
         let worstMatch = try XCTUnwrap(HistoricalRunMatcher.findRun(matching: "compare to my worst performance", relativeTo: currentRun, in: context))
         XCTAssertEqual(worstMatch.id, sep14Run.id)
+    }
+
+    func testSevenDayFallbackDashboardInsightByDirective() {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let restInsight = CoachingEngine.fallbackDashboardInsight(
+                for: "7 Days",
+                directiveContext: "PRIORITY_FULL_REST: Training state is locked to FULL REST."
+            )
+            XCTAssertEqual(restInsight.headline, "Full Rest Day")
+            XCTAssertTrue(restInsight.body.localizedCaseInsensitiveContains("zero running"))
+
+            let flushInsight = CoachingEngine.fallbackDashboardInsight(
+                for: "7 Days",
+                directiveContext: "PRIORITY_RECOVERY_FLUSH: Training state is locked to ACTIVE RECOVERY FLUSH."
+            )
+            XCTAssertEqual(flushInsight.headline, "Active Recovery")
+            XCTAssertTrue(flushInsight.body.localizedCaseInsensitiveContains("conversational"))
+
+            let trainInsight = CoachingEngine.fallbackDashboardInsight(
+                for: "7 Days",
+                directiveContext: "PRIORITY_TRAIN: Training state is locked to Threshold Surges."
+            )
+            XCTAssertEqual(trainInsight.headline, "Ready for Next Run")
+            XCTAssertFalse(trainInsight.body.localizedCaseInsensitiveContains("zero running"))
+        }
+        #endif
+    }
+
+    func testPrescribedDailySessionDirectivePresentationAdapterAndScreenshotReconciliation() {
+        let session = PrescribedDailySession(
+            targetGoal: "Sub-20 5K",
+            sessionTitle: "Threshold Surges",
+            durationBand: "35–45 Min",
+            paceBand: "4:40–4:55/km",
+            hrCap: "168 BPM",
+            cadenceFloor: 170,
+            groundedRationale: "Your readiness is productive. Execute controlled threshold surges inside your pace band.",
+            readinessStateText: "Productive",
+            primerDrillId: .strides,
+            primerDrillTitle: "Strides",
+            primerTargetCadence: "178-184",
+            primerWorkDescription: "4x20s strides",
+            primerPhasesDuration: "10 Min",
+            isTrimmed: false,
+            microcycle: [],
+            intent: .train
+        )
+
+        let presentation = session.directivePresentation
+        XCTAssertEqual(presentation.intent, .train)
+        XCTAssertEqual(presentation.sessionTitle, "Threshold Surges")
+        XCTAssertEqual(presentation.durationBand, "35–45 Min")
+        XCTAssertEqual(presentation.paceBand, "4:40–4:55/km")
+        XCTAssertEqual(presentation.hrCap, "168 BPM")
+        XCTAssertEqual(presentation.groundedRationale, session.groundedRationale)
+        XCTAssertEqual(presentation.canonicalHeadline, "Threshold Surges")
+
+        let staleHeadline = "Building Aerobic Base"
+        let staleBody = "Rest completely to clear fatigue and prepare for threshold surges. Focus on steady breathing and hydration today."
+        XCTAssertEqual(presentation.reconcileHeadline(staleHeadline), "Threshold Surges")
+        XCTAssertEqual(presentation.reconcileBody(staleBody), presentation.fallbackBody)
+
+        let restSession = PrescribedDailySession(
+            targetGoal: "Sub-20 5K",
+            sessionTitle: "Rest & Mobility",
+            durationBand: "0 Min",
+            paceBand: "No Pacing Target",
+            hrCap: "Rest",
+            cadenceFloor: 0,
+            groundedRationale: "Complete rest today clears acute strain.",
+            readinessStateText: "Full Rest",
+            primerDrillId: .recoveryJog,
+            primerDrillTitle: "Rest",
+            primerTargetCadence: "",
+            primerWorkDescription: "",
+            primerPhasesDuration: "0 Min",
+            isTrimmed: false,
+            microcycle: [],
+            intent: .fullRest
+        )
+        XCTAssertEqual(restSession.directivePresentation.intent, .fullRest)
+        XCTAssertEqual(restSession.directivePresentation.canonicalHeadline, "Full Rest Day")
+        XCTAssertNotEqual(presentation.directiveCacheToken, restSession.directivePresentation.directiveCacheToken)
     }
 }

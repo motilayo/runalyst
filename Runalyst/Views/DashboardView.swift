@@ -349,15 +349,20 @@ struct DashboardView: View {
                 }
 
                 if is7Day {
-                    let displayHeadline = headline.isEmpty ? "Easy Recovery Needed" : headline
+                    let directivePresentation = currentDailyTrainingState.activeSession.directivePresentation
+                    let displayHeadline = headline.isEmpty
+                        ? directivePresentation.canonicalHeadline
+                        : directivePresentation.reconcileHeadline(headline)
                     Text(displayHeadline)
                         .font(.title3.bold())
                         .foregroundColor(.primary)
 
                     directivePills(for: currentDailyTrainingState)
 
-                    let defaultPlaceholder = "Complete more runs this week to evaluate acute fatigue and recovery trends."
-                    Text(bodyText.isEmpty ? defaultPlaceholder : bodyText)
+                    let displayBody = bodyText.isEmpty
+                        ? directivePresentation.fallbackBody
+                        : directivePresentation.reconcileBody(bodyText)
+                    Text(displayBody)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineSpacing(2)
@@ -469,6 +474,9 @@ struct DashboardView: View {
         default: raw = ""
         }
         let cleaned = sanitizeCoachingText(raw)
+        if timeRange == "7 Days", !cleaned.isEmpty {
+            return currentDailyTrainingState.activeSession.directivePresentation.reconcileHeadline(cleaned)
+        }
         if timeRange == "30 Days", !cleaned.isEmpty {
             return dashboardTrajectorySynthesis.reconcileHeadline(cleaned)
         }
@@ -483,7 +491,11 @@ struct DashboardView: View {
         case "All Time": raw = cachedBodyAllTime
         default: raw = ""
         }
-        return sanitizeCoachingText(raw)
+        let cleaned = sanitizeCoachingText(raw)
+        if timeRange == "7 Days", !cleaned.isEmpty {
+            return currentDailyTrainingState.activeSession.directivePresentation.reconcileBody(cleaned)
+        }
+        return cleaned
     }
 
     private func checkAndFetchInsight() {
@@ -504,7 +516,12 @@ struct DashboardView: View {
             return
         }
 
-        let currentFingerprint = "\(trainingGoal)_\(dashboardTrajectorySynthesis.directiveCode)_\(DailyTrainingStateStore.computeFingerprint(runs: runRecords))"
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let dayKey = dayFormatter.string(from: Date())
+        let directiveToken = currentDailyTrainingState.activeSession.directivePresentation.directiveCacheToken
+        let currentFingerprint = "\(dayKey)_\(trainingGoal)_\(directiveToken)_\(dashboardTrajectorySynthesis.directiveCode)_\(DailyTrainingStateStore.computeFingerprint(runs: runRecords))"
         if currentFingerprint != lastInsightFingerprint {
             // Invalidate cache
             cachedHeadline7Day = ""
@@ -524,17 +541,27 @@ struct DashboardView: View {
     private func fetchInsight() {
         guard timeRange != "All Time" else { return }
         guard !isFetchingInsight else { return }
-        guard !timeRangeRuns.isEmpty else { return }
+        if timeRange == "7 Days" {
+            guard !runRecords.isEmpty else { return }
+        } else {
+            guard !timeRangeRuns.isEmpty else { return }
+        }
         isFetchingInsight = true
 
         let snapshot = WorkoutSnapshotEngine.shared.resolveSnapshot(runs: runRecords)
         let slice = timeRange == "7 Days" ? snapshot.trailing7Days : snapshot.trailing30Days
-        let avgPace = slice.dimensionalPaceSecPerKm ?? 0.0
-        let avgHR = slice.durationWeightedHeartRate ?? 0.0
-        let avgCadence = slice.durationWeightedCadence ?? 0.0
-        let avgCV = timeRangeRuns.map(\.paceCV).reduce(0, +) / Double(timeRangeRuns.count)
-        let avgSlope = timeRangeRuns.map(\.paceSlope).reduce(0, +) / Double(timeRangeRuns.count)
-        let zone4Sum = timeRangeRuns.map(\.percentZone4).reduce(0, +) / Double(timeRangeRuns.count)
+        let avgPace = (timeRange == "7 Days"
+            ? (slice.dimensionalPaceSecPerKm ?? snapshot.trailing30Days.dimensionalPaceSecPerKm)
+            : slice.dimensionalPaceSecPerKm) ?? 0.0
+        let avgHR = (timeRange == "7 Days"
+            ? (slice.durationWeightedHeartRate ?? snapshot.trailing30Days.durationWeightedHeartRate)
+            : slice.durationWeightedHeartRate) ?? 0.0
+        let avgCadence = (timeRange == "7 Days"
+            ? (slice.durationWeightedCadence ?? snapshot.trailing30Days.durationWeightedCadence)
+            : slice.durationWeightedCadence) ?? 0.0
+        let avgCV = timeRangeRuns.isEmpty ? 0.0 : timeRangeRuns.map(\.paceCV).reduce(0, +) / Double(timeRangeRuns.count)
+        let avgSlope = timeRangeRuns.isEmpty ? 0.0 : timeRangeRuns.map(\.paceSlope).reduce(0, +) / Double(timeRangeRuns.count)
+        let zone4Sum = timeRangeRuns.isEmpty ? 0.0 : timeRangeRuns.map(\.percentZone4).reduce(0, +) / Double(timeRangeRuns.count)
 
         let paceContext = PaceFormatter.formatPace(secondsPerKilometer: avgPace)
         let hrContext = avgHR > 0 ? "\(Int(avgHR)) BPM" : "No heart rate data"
@@ -545,6 +572,8 @@ struct DashboardView: View {
         let stageContext = "Competitor"
 
         let targetTimeRange = timeRange
+        let activeSession = currentDailyTrainingState.activeSession
+        let activeDirectivePresentation = activeSession.directivePresentation
         let directiveContext: String
         let efficiencyContext: String
         let fatigueContext: String
@@ -552,7 +581,6 @@ struct DashboardView: View {
 
         if targetTimeRange == "7 Days" {
             // 7-DAY VIEW: Tactical Coach (Single Source of Truth: DailyTrainingState)
-            let activeSession = currentDailyTrainingState.activeSession
             switch activeSession.intent {
             case .fullRest:
                 directiveContext = "PRIORITY_FULL_REST: Training state is locked to FULL REST (0 minutes running). RATIONALE: \(activeSession.groundedRationale). Direct the runner clearly to take a full rest day with zero running to let their musculoskeletal system adapt toward their \(trainingGoal) goal."
@@ -594,8 +622,8 @@ struct DashboardView: View {
                     await MainActor.run {
                         switch targetTimeRange {
                         case "7 Days":
-                            self.cachedHeadline7Day = insight.headline
-                            self.cachedBody7Day = insight.body
+                            self.cachedHeadline7Day = activeDirectivePresentation.reconcileHeadline(insight.headline)
+                            self.cachedBody7Day = activeDirectivePresentation.reconcileBody(insight.body)
                         case "30 Days":
                             self.cachedHeadline30Day = self.dashboardTrajectorySynthesis.reconcileHeadline(insight.headline)
                             self.cachedBody30Day = insight.body
