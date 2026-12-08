@@ -4,18 +4,18 @@ This guide establishes the mandatory workflow for designing, implementing, and v
 
 ---
 
-## 1. The 27-Module Core Architecture
+## 1. The RunalystCore Architecture (52 Swift Files)
 
-`RunalystCore` is a standalone, sans-I/O Swift Package containing 27 cohesive domain modules. It serves as the single source of truth for all biomechanical, physiological, and scheduling calculations.
+`RunalystCore` is a standalone, sans-I/O Swift Package containing 52 pure Swift files across 10 domain subsystems. It serves as the single source of truth for all biomechanical, physiological, and scheduling calculations.
 
 ### Strict Air-Gap Invariants
 1. **Framework Isolation**: Imports only `Foundation`. Never import `HealthKit`, `SwiftData`, `CoreML`, `SwiftUI`, `OSLog`, or `FoundationModels`.
 2. **Determinism**: Zero wall-clock calls (`Date()`, `Date.now`, `Calendar.current`). Time boundaries must be accepted explicitly as `TimeInterval` epoch seconds or `DateInterval` ranges.
-3. **Mass Limit (< 500 LOC per File)**: Every `.swift` file in `RunalystCore/Sources` must stay under 500 lines of code.
+3. **Advisory Modularity Guideline (~500 LOC Soft Target)**: Aim to keep `.swift` files in `RunalystCore/Sources` around ~500 lines of code by splitting genuinely distinct concerns into companion `<Module>+Extension.swift` files when natural. This is an advisory soft target, never a hard limit—correctness, readability, and edge-case guard preservation always take priority (`./assay.sh` Gate 3 reports `>500 (OK)` as informational only).
 
 ### The Companion Extension Pattern (<Module>+Extension.swift)
-When a core module approaches 450–500 LOC as domain capabilities expand:
-- **Never Code-Golf**: Do not compress code, delete whitespace, combine lines artificially, or remove edge-case guards just to meet the 500 LOC cap.
+When a core module grows large (~450–500 LOC soft target) across distinct concerns:
+- **Never Code-Golf**: Do not compress code, delete whitespace, combine lines artificially, or remove edge-case guards just to stay under 500 LOC.
 - **Split into Companion Extensions**: Factor cohesive domain methods into a companion `<Module>+Extension.swift` file.
   - Examples in the core:
     - `DrillScheduleCore.swift` (schedule builder) + `DrillScheduleCore+Breakdown.swift` (step-phase time breakdown calculation).
@@ -28,7 +28,7 @@ When a core module approaches 450–500 LOC as domain capabilities expand:
 
 ```mermaid
 flowchart LR
-    Step1["1. TheMold.swift\n(Value Contracts)"] --> Step2["2. [Module]Core.swift\n(Pure Math <= 500 LOC)"]
+    Step1["1. TheMold.swift\n(Value Contracts)"] --> Step2["2. [Module]Core.swift\n(Pure Math ~500 LOC Soft Target)"]
     Step2 --> Step3["3. Crucible Burn\n(Sub-5ms Tests)"]
     Step3 --> Step4["4. Foundry Adapter\n(SwiftData & Hollow Views)"]
 ```
@@ -42,7 +42,7 @@ Before writing domain logic, define immutable data contracts in `RunalystCore/So
 Create or extend the isolated module in `RunalystCore/Sources/RunalystCore/[FeatureName]Core.swift`.
 - Implement pure functions over `TheMold` types.
 - Ensure all calculations are deterministic and side-effect free.
-- If approaching 500 LOC, create `[FeatureName]Core+[Subdomain].swift`.
+- If distinct concerns grow large (~500 LOC soft target), consider splitting into `[FeatureName]Core+[Subdomain].swift` without sacrificing clarity or guards.
 
 ### Step 3: Igniting the Crucible (Sub-5ms Unit Tests)
 Write deterministic tests in `RunalystCore/Tests/RunalystCoreTests/[FeatureName]CoreTests.swift`.
@@ -130,6 +130,6 @@ All 5 gates must pass:
 1. Gate 1: Framework Directory Air-Gap
 2. Gate 1b: Determinism Air-Gap (zero wall-clock time)
 3. Gate 2: SwiftLint strict compliance
-4. Gate 3: File mass ceiling (`<= 500 LOC`)
+4. Gate 3: Advisory file mass audit (`~500 LOC` soft modularity guideline; `>500 (OK)` never fails)
 5. Gate 4: Grounded Voice Doctrine lexicon audit
 6. Gate 5: Crucible test suite execution

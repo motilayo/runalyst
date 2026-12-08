@@ -28,7 +28,7 @@ website/ (Static HTML / CSS / Vanilla JS)
 
 | File | Entry Points / Key Symbols | Responsibility |
 | :--- | :--- | :--- |
-| [`index.html`](index.html) | `#hero`, `#features`, `#showcase`, `#engineering`, `#download` | Main landing page (`v2.8.0` hero badge, `app_tour_web.mp4` iPhone showcase, 7-tab gallery, biomechanics illustrations, App Store CTA). |
+| [`index.html`](index.html) | `#hero`, `#features`, `#showcase`, `#engineering`, `#download` | Main landing page (`v3.0.0` hero badge, `app_tour_web.mp4` iPhone showcase, 7-tab gallery, biomechanics illustrations, App Store CTA). |
 | [`privacy.html`](privacy.html) | `.privacy-content` | Standalone zero-cloud, HealthKit-only privacy policy page (`https://runalyst.ca/privacy.html`). |
 | [`styles.css`](styles.css) | `:root` palette tokens, responsive breakpoints | Warm off-white & pastel design system (`#fafaf8`, `Plus Jakarta Sans`, `JetBrains Mono`, no purple/blue hues). |
 | [`app.js`](app.js) | `initScreenshotShowcase`, `initVideoPlayback`, `initMobileMenu`, `initScrollAnimations`, `initScrollSpy` | Vanilla JS powering the 7-tab screenshot switcher (`cardData`), autoplay fallback, mobile nav drawer, and `IntersectionObserver` animations/scrollspy. |
@@ -62,4 +62,4 @@ python3 -m http.server 8080 --directory website
 
 Gotchas:
 - **Unreferenced promo videos in `assets/videos/`**: `promo_landscape.mp4` and `promo_ipad_landscape.mp4` are generated into `website/assets/videos/` by `scripts/generate_promo_video.py` and `scripts/generate_ipad_promo_video.py`, but only `app_tour_web.mp4` is currently referenced by `index.html`.
-- **Cache-busting & copy sync**: Updating `assets/images/01..07_*.png` or `app_tour_web.mp4` via `scripts/` without bumping `?v=2.8.0` in `index.html` and `app.js` can leave returning visitors on stale 1-year `immutable` cached media. Also note `index.html` and `app.js` marketing copy still mentions `"Apple Watch WorkoutKit export"` and `"Requires iOS 18.0 or later"` (`v2.8.0` snapshot).
+- **Cache-busting & copy sync**: Updating `assets/images/01..07_*.png` or `app_tour_web.mp4` via `scripts/` without bumping `?v=2.8.0` in `index.html`, `privacy.html`, and `app.js` can leave returning visitors on stale 1-year `immutable` cached media (`?v=2.8.0` query strings remain intentionally intact for current asset URLs). Note `index.html` now reflects `v3.0.0`, `Requires iOS 26.0 or later`, and `RunalystWatch` companion app copy, while `app.js` showcase card copy still mentions `"Apple Watch WorkoutKit export"`.
