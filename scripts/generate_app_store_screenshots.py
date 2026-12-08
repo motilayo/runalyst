@@ -202,7 +202,7 @@ cards = [
     },
     {
         "title": "Targeted Form Drills",
-        "subtitle": "Live cadence metronome & Apple Watch WorkoutKit export",
+        "subtitle": "Live cadence metronome & RunalystWatch companion app",
         "screenshot": os.path.join(REPO_ROOT, "Media/Screenshots/iPhone_Raw/screen_drill_readout.png"),
         "output": "03_Targeted_Drills.png",
     },

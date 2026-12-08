@@ -28,19 +28,19 @@
 |  Package.swift (Swift 6.0, ApproachableConcurrency; iOS 17 / macOS 14 /      |
 |                 watchOS 10)                                                  |
 |                                                                              |
-|  [Sources/RunalystCore/]  --->  51 files across 10 domain subsystems         |
+|  [Sources/RunalystCore/]  --->  52 files across 10 domain subsystems         |
 |    Telemetry -> Segmentation/Classification -> Diagnostics & Grading         |
 |    Baselines/Readiness -> Training Zones/Synthesis/Horizon -> SessionPlan    |
 |    Adaptive Pacing & Watch Sync | Orthogonal AI Tools | Wind Tunnel Oracle   |
 |                                      ^                                       |
 |                                      | @testable import RunalystCore         |
-|  [Tests/RunalystCoreTests/] ---> 34 files (33 @Suite, 346 @Test, Swift Testing)
+|  [Tests/RunalystCoreTests/] ---> 35 files (34 @Suite, 353 @Test, Swift Testing)
 +------------------------------------------------------------------------------+
 ```
 
 - Package manifest: [`Package.swift`](Package.swift)
-- Pure domain library (51 files / 10 subsystems): [`Sources/RunalystCore/README.md`](Sources/RunalystCore/README.md)
-- Swift Testing Crucible suite (34 files / 33 `@Suite` / 346 `@Test`): [`Tests/RunalystCoreTests/README.md`](Tests/RunalystCoreTests/README.md)
+- Pure domain library (52 files / 10 subsystems): [`Sources/RunalystCore/README.md`](Sources/RunalystCore/README.md)
+- Swift Testing Crucible suite (35 files / 34 `@Suite` / 353 `@Test`): [`Tests/RunalystCoreTests/README.md`](Tests/RunalystCoreTests/README.md)
 - Repository verification gate: [`../assay.sh`](../assay.sh)
 
 ## Module / File Map
@@ -48,8 +48,8 @@
 | Path / Target | Kind | Scope & Contents | Link |
 | :--- | :--- | :--- | :--- |
 | `Package.swift` | Manifest | Declares `RunalystCore` library and `RunalystCoreTests` test target (`swift-tools-version: 6.0`, platforms `.iOS(.v17)`, `.macOS(.v14)`, `.watchOS(.v10)`, `ApproachableConcurrency`). | [`Package.swift`](Package.swift) |
-| `Sources/RunalystCore/` | Library target (`RunalystCore`) | 51 Swift files across 10 subsystems: Domain Primitives, Telemetry & Working Stats, Classification & Segmentation, Baselines & Macro Analytics, Training Zones & Horizon, Drills & Adherence, Physiological Diagnostics & Grading, Adaptive Pacing & Watch Sync, Orthogonal AI Tools, and Wind Tunnel & Oracle. | [`Sources/RunalystCore/README.md`](Sources/RunalystCore/README.md) |
-| `Tests/RunalystCoreTests/` | Test target (`RunalystCoreTests`) | 34 Swift files: 4 fixture/noise utilities (`GoldenTelemetryFixtures`, `GoldenTemporalFixtures`, `PacingSessionFixtures`, `TelemetryNoiseInjector`) + 30 Swift Testing (`import Testing`) suite files declaring 33 `@Suite` structs and 346 `@Test` cases (`0` `XCTest` cases). | [`Tests/RunalystCoreTests/README.md`](Tests/RunalystCoreTests/README.md) |
+| `Sources/RunalystCore/` | Library target (`RunalystCore`) | 52 Swift files across 10 subsystems: Domain Primitives, Telemetry & Working Stats, Classification & Segmentation, Baselines & Macro Analytics, Training Zones & Horizon, Drills & Adherence, Physiological Diagnostics & Grading, Adaptive Pacing & Watch Sync, Orthogonal AI Tools, and Wind Tunnel & Oracle. | [`Sources/RunalystCore/README.md`](Sources/RunalystCore/README.md) |
+| `Tests/RunalystCoreTests/` | Test target (`RunalystCoreTests`) | 35 Swift files: 4 fixture/noise utilities (`GoldenTelemetryFixtures`, `GoldenTemporalFixtures`, `PacingSessionFixtures`, `TelemetryNoiseInjector`) + 31 Swift Testing (`import Testing`) suite files declaring 34 `@Suite` structs and 353 `@Test` cases (`0` `XCTest` cases). | [`Tests/RunalystCoreTests/README.md`](Tests/RunalystCoreTests/README.md) |
 
 ## Key Invariants & Contracts
 
@@ -83,4 +83,4 @@ Gotchas:
 - **Gate 1b literal token grep**: `./assay.sh` Gate 1b greps `RunalystCore/Sources` literally for `Date()` and `Calendar.current`; even mentioning those exact tokens in comments inside `Sources/` will fail Gate 1b.
 - **Advisory >500 LOC status**: 15 source files exceed 500 LOC (up to 970 LOC in `AdaptivePacingCore+Presentation.swift`). Do not compress or artificially split files just for line count—Gate 3 is advisory (`>500 (OK)`).
 - **Test lint coverage**: `./assay.sh` Gate 2 lints `RunalystCore/Sources` and `RunalystWatch`, not `RunalystCore/Tests`. Run `swiftlint --strict RunalystCore/Tests` explicitly when editing tests.
-- **Test runner output**: `swift test` prints an empty `XCTest` `Executed 0 tests` line right before reporting the Swift Testing Crucible pass (`346 tests in 33 suites`).
+- **Test runner output**: `swift test` prints an empty `XCTest` `Executed 0 tests` line right before reporting the Swift Testing Crucible pass (`353 tests in 34 suites`).

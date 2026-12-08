@@ -2,7 +2,7 @@
 
 Runalyst is architected around a strict **Assay-Driven Engineering Model** separating pure deterministic sports science from heavy iOS platform infrastructure through a bidirectional air-gap:
 
-- **Forward Air-Gap (`RunalystCore`)**: A pure, sans-I/O Swift Package containing 27 cohesive domain modules (`<= 500 LOC` each) importing only `Foundation`. It deterministically models biomechanical kinematics, cardiovascular load, interval segmentation, and training horizons.
+- **Forward Air-Gap (`RunalystCore`)**: A pure, sans-I/O Swift Package containing 52 Swift source files across 10 domain subsystems (guided by an advisory `~500 LOC` soft modularity guideline) importing only `Foundation`. It deterministically models biomechanical kinematics, cardiovascular load, interval segmentation, and training horizons.
 - **Reverse Air-Gap (Foundry & Hollow Views)**: iOS service adapters (`Runalyst/Engine/`, `Runalyst/Managers/`, `Runalyst/Services/`) hydrate persistence models and bridge unified `SessionPlan` payloads to `RunalystWatch`. SwiftUI presentation views (`Runalyst/Views/`) and display modals (`DrillReadout.swift`) are pure read-only renderers over immutable `RunalystCore` structs.
 
 For the overarching product manifesto and User-Centered Design philosophy, see [The Runalyst Product & Architecture Blueprint](BLUEPRINT.md).
@@ -27,7 +27,7 @@ flowchart TD
         DB[("SwiftData SQLite Store\n(Persistent Models)")]
     end
 
-    subgraph PureCore["RunalystCore (27 Sans-I/O Modules <= 500 LOC)"]
+    subgraph PureCore["RunalystCore (52 Sans-I/O Files, ~500 LOC Soft Guideline)"]
         FC["FramboiseCore\n(Dead-Stop Trimming)"]
         RCC["RunClassifierCore\n(Taxonomic Classification)"]
         ISC["IntervalSegmenterCore\n(Surge & Rest Cycles)"]
@@ -71,7 +71,7 @@ flowchart TD
 ## Architectural Layers
 
 ### 1. The Pure Sports Science Core (`RunalystCore/`)
-The reference core contains 27 independent, pure Swift modules. Every file enforces a strict **500 LOC ceiling**, uses companion `<Module>+Extension.swift` files when domain complexity grows, and forbids any imports of `HealthKit`, `SwiftData`, `CoreML`, `SwiftUI`, or `OSLog`.
+The reference core contains 52 pure Swift files across 10 domain subsystems (see [`../RunalystCore/Sources/RunalystCore/README.md`](../RunalystCore/Sources/RunalystCore/README.md) for the complete inventory). Files follow an advisory **~500 LOC soft modularity guideline** (`./assay.sh` Gate 3 reports `>500 (OK)` without failing the build), splitting genuinely distinct concerns into companion `<Module>+Extension.swift` files when natural, and forbidding any imports of `HealthKit`, `SwiftData`, `CoreML`, `SwiftUI`, or `OSLog`.
 
 | Category | Modules | Responsibilities |
 | :--- | :--- | :--- |
@@ -136,6 +136,6 @@ flowchart TD
 The architecture is continuously protected by `./assay.sh`:
 - **Directory Air-Gap**: Rejects any forbidden framework import in `RunalystCore/`.
 - **Determinism Air-Gap**: Rejects wall-clock `Date()` or dynamic `Calendar.current` in `RunalystCore/`.
-- **Mass Ceiling Audit**: Verifies every Core module is `<= 500 LOC`.
+- **Advisory Modularity Audit**: Reports each Core file's line count against the `~500 LOC` soft modularity guideline (`>500 (OK)` is informational and never fails the build).
 - **Grounded Voice Audit**: Prevents banned cheerleading clichés across all strings and prompts.
 - **Crucible Burn**: Validates all mathematical invariants and adversarial telemetry noise fixtures in sub-5ms unit tests.

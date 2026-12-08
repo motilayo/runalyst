@@ -1,6 +1,6 @@
 # 6. Multi-Signal Topological Interval Segmentation and Progression Guardrails
 
-* **Status**: Proposed
+* **Status**: Accepted
 * **Date**: 2026-09-28
 * **Deciders**: Runalyst Engineering Team
 * **Consulted**: Engineering, AI Coaching

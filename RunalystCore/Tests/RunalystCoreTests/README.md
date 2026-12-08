@@ -16,8 +16,8 @@ Golden & Synthetic Fixtures                 Deterministic Noise
                   (Pure math, state machines, WindTunnel physics)
                                       |
                                       v
-                     Swift Testing Crucible (33 @Suite / 346 @Test)
-                Executed in ~0.22s via `swift test --package-path RunalystCore`
+                     Swift Testing Crucible (34 @Suite / 353 @Test)
+                Executed in ~0.19s via `swift test --package-path RunalystCore`
 ```
 
 - Parent package overview: [`../../README.md`](../../README.md)
@@ -25,7 +25,7 @@ Golden & Synthetic Fixtures                 Deterministic Noise
 
 ## Module / File Map
 
-All 34 `.swift` files in `RunalystCore/Tests/RunalystCoreTests/` consist of 4 fixture/noise utilities and 30 Swift Testing (`import Testing`) suite files declaring 33 `@Suite` structs and 346 `@Test` cases (`0` `XCTestCase` classes).
+All 35 `.swift` files in `RunalystCore/Tests/RunalystCoreTests/` consist of 4 fixture/noise utilities and 31 Swift Testing (`import Testing`) suite files declaring 34 `@Suite` structs and 353 `@Test` cases (`0` `XCTestCase` classes).
 
 ### Fixtures & Noise Injection (4 files)
 
@@ -72,12 +72,13 @@ All 34 `.swift` files in `RunalystCore/Tests/RunalystCoreTests/` consist of 4 fi
 | `AthleteCalibrationCoreTests.swift` | `AthleteCalibrationCore`, `AthleteCalibrationCore+CompanionPresentation`, `WatchTargetPaceOption`, `DrillAdherenceCore`, `PhysiologicalDiagnosisCore` | Swift Testing (1 `@Suite`, 39 `@Test`) | Observed max HR vs Tanaka fallback, resting HR median, power-to-HR top quartile, prescription & intent mapping, `WatchPacingContext` Codable & schema versioning, stale-context resolution, readiness hints, companion pills/CTAs, bezel math, and calibrated zone ceilings. |
 | `WatchCompanionStateTests.swift` | `WatchCompanionStateCore`, `WatchRunDebriefCore` | Swift Testing (1 `@Suite`, 24 `@Test`) | Legacy vs modern payload `Codable` compatibility (unit/voice/segment fields), phase mapping, prescribed drill vs run-intent header precedence past primer window, live snapshot forwarding, staleness checks, idle defaults, and `WatchRemoteCommand` serialization. |
 
-### Readiness, Synthesis, Milestones, Temporal Truth & AI Tools (9 files)
+### Readiness, Synthesis, Milestones, Temporal Truth & AI Tools (10 files)
 
 | File | Tested Core Module(s) | Framework | Key Test Scenarios & Invariants |
 | :--- | :--- | :--- | :--- |
 | `BanisterReadinessCoreTests.swift` | `BanisterReadinessCore`, `BanisterReadinessCore+DeloadGuard` | Swift Testing (1 `@Suite`, 13 `@Test`) | ACWR zones, safety gate triggers (ACWR threshold, subjective distress, cardiac decoupling, consecutive hard days), true deload vs rest-gap suppression, thermal decoupling tolerance, short-history vs post-layoff ACWR, and excluding primers from 48h streak compression. |
 | `SessionSynthesisCoreTests.swift` | `SessionSynthesisCore`, `SessionSynthesisCore+Load`, `SessionHorizonCore`, `SessionHorizonCore+Templates`, `MacroVolumeCore`, `TemporalSnapshotCore`, `TrainingZoneCore`, `GoalBenchmarkCore`, `AthleteCalibrationCore` | Swift Testing (1 `@Suite`, 35 `@Test`) | Height-adjusted cadence floor, weighted baselines, day-completion rules, horizon long-run coupling, quality pace bands, exact volume partitioning, steady-state split drift exclusions, dynamic HR ceilings, training phase/layoff resolution, deload downgrades, 10K progression upgrades, and weekday templates. |
+| `SessionDirectivePresentationTests.swift` | `SessionSynthesisCore+DirectivePresentation` | Swift Testing (1 `@Suite`, 7 `@Test`) | Canonical headlines and fallback bodies by `DailySessionIntent`, `directiveCacheToken` invalidation across all 5 dimensions, screenshot contradiction regression, and adversarial copy matrices for `.train`, `.fullRest`, and `.recoveryFlush`. |
 | `LifetimeMilestonesCoreTests.swift` | `LifetimeMilestonesCore`, `LifetimeMilestonesCore+Formatting` | Swift Testing (1 `@Suite`, 10 `@Test`) | Fastest tier run selection for 5K, century volume progress, medallion shapes, badge repeat counts, earned subtitles & narrative prose, clinching run selection, multi-earned cumulative badges, and empty-collection safety. |
 | `CoreSSOTTests.swift` | `LifetimeMilestonesCore`, `ProgressionChartCore`, `DrillAdherenceCore`, `BanisterReadinessCore` | Swift Testing (1 `@Suite`, 4 `@Test`) | Single-Source-of-Truth parity across milestone PRs/badges, daily duration-weighted progression chart aggregation & Y-domain bounds, deterministic Zone 2 drill adherence tiers, and ACWR status labels/color tokens. |
 | `TemporalSnapshotHarnessTests.swift` | `TemporalSnapshotCore` (via `GoldenTemporalFixtures`) | Swift Testing (1 `@Suite`, 6 `@Test`) | Brick 1 temporal invariants: conservation of weekly distance (`9.46 km` vs `19.5 km`), strict calendar week disjointness, rolling 7-day separation, dimensional pace (`duration / distance`), duration-weighted cadence (`155.57 SPM`), and 167-hour spring DST week safety. |
@@ -91,7 +92,7 @@ All 34 `.swift` files in `RunalystCore/Tests/RunalystCoreTests/` consist of 4 fi
 - **100% Swift Testing Doctrine**: Every test suite uses `import Testing` (`@Suite`, `@Test`, `#expect`, `#require`); `XCTest` executes `0` tests.
 - **Deterministic Time & RNG**: Tests inject fixed epoch dates (`Date(timeIntervalSince1970:)`), explicit `Calendar(identifier: .gregorian)` + `TimeZone` anchors (`GoldenTemporalFixtures`, `WindTunnelTests`), and 64-bit LCG `DeterministicRNG` seeds (`TelemetryNoiseInjector`, `PacingSessionFixtures`) so suites remain invariant across timezones and replays.
 - **Golden Fixture & Adversarial Noise Gates**: Real physiological signatures (`GoldenTelemetryFixtures`) are tested both clean and perturbed via `TelemetryNoiseInjector` (`+/- 1.5 SPM`, `+/- 1.5 BPM`, `+/- 3.0 s/km`) alongside synthetic 7,200-tick endurance streams and environmental traps (`WindTunnelTests`) to guard against cadence-floor regressions, cardiac-lag misclassifications, and O(N) memory growth.
-- **Sub-Second Crucible Execution**: All 346 tests across 33 suites run natively on macOS (`arm64e-apple-macos14.0`) in ~0.22 seconds without simulator boot or persistence I/O.
+- **Sub-Second Crucible Execution**: All 353 tests across 34 suites run natively on macOS (`arm64e-apple-macos14.0`) in ~0.19 seconds without simulator boot or persistence I/O.
 - **Strict Concurrency Parity**: `RunalystCore/Package.swift` compiles both `RunalystCore` and `RunalystCoreTests` under `swift-tools-version: 6.0` with `.enableUpcomingFeature("ApproachableConcurrency")`.
 
 ## Verification & Gotchas
@@ -105,5 +106,5 @@ All 34 `.swift` files in `RunalystCore/Tests/RunalystCoreTests/` consist of 4 fi
   ./assay.sh
   ```
 - **Gotcha — `assay.sh` SwiftLint Scope**: `./assay.sh` runs `swiftlint --strict` on `RunalystCore/Sources` and `RunalystWatch`, not on `RunalystCore/Tests`. Run `swiftlint --strict RunalystCore/Tests` explicitly when auditing test files.
-- **Gotcha — Mixed `XCTest` + `Testing` Output**: `swift test` prints `Test Suite 'All tests' passed ... Executed 0 tests` for the empty `XCTest` runner immediately before running the 346 Swift Testing tests (`✔ Test run with 346 tests in 33 suites passed`).
+- **Gotcha — Mixed `XCTest` + `Testing` Output**: `swift test` prints `Test Suite 'All tests' passed ... Executed 0 tests` for the empty `XCTest` runner immediately before running the 353 Swift Testing tests (`✔ Test run with 353 tests in 34 suites passed`).
 - **Gotcha — Minor `Date()` Usage in Two Test Files**: `DrillEvaluationCoreTests.swift` (line 10) and `HistoricalQueryCoreTests.swift` (line 19) still use `let now = Date()` for relative sample timestamps (while `SessionSynthesisCoreTests.swift` and `TemporalSnapshotHarnessTests.swift` only use `Date()` inside `cal.date(from:) ?? Date()` nil-coalescing fallbacks). Any test exercising calendar boundaries or time-of-day logic must use fixed `Date(timeIntervalSince1970:)` anchors instead.

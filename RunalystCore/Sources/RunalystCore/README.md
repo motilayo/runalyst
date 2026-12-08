@@ -49,7 +49,7 @@ Related entry points: [Root README](../../../README.md), [Assay Gate Script](../
 
 ## Module / File Map
 
-51 Swift source files organized across 10 domain subsystems:
+52 Swift source files organized across 10 domain subsystems:
 
 ### 1. Shared Domain Models & Telemetry Primitives (3 files)
 
@@ -86,13 +86,14 @@ Related entry points: [Root README](../../../README.md), [Assay Gate Script](../
 | `LifetimeMilestonesCore.swift` | `MilestoneRunSample`, `MilestoneBadgeIdentifier`, `MilestoneMedallionShape`, `MilestoneBadgeSpec`, `PersonalRecordsSummaryCore`, `LifetimeMilestonesCore` | Lifetime distance/pace/EF personal records and milestone badge unlock evaluation. |
 | `LifetimeMilestonesCore+Formatting.swift` | `MilestoneBadgeSpec` (formatting helpers) | Metric/imperial badge subtitles, workout card metric labels, and earned narrative prose. |
 
-### 5. Training Zones, Session Synthesis & Horizon Planning (7 files)
+### 5. Training Zones, Session Synthesis & Horizon Planning (8 files)
 
 | File | Key Public Types / Entry Points | Responsibility |
 | :--- | :--- | :--- |
 | `TrainingZoneCore.swift` | `DailySessionIntent`, `PaceRange`, `TrainingZoneMatrix`, `TrainingZoneAnchorSample`, `TrainingZoneCore` | Fitness-proximate anchor pace resolution and deterministic 5-zone pacing matrix generation. |
 | `SessionSynthesisCore.swift` | `SynthesisRunSample`, `AthleteSynthesisContext`, `TrainingPhase`, `SessionIntensityZone`, `PrimerDrillKey`, `PlannedSessionSpec`, `SynthesizedHorizonDay`, `WeightedBaselineStats`, `TrajectoryVerdict`, `TrajectoryAssessment`, `WeekdayTemplateSpec`, `SessionSynthesisCore`, `RecentLimiterAssessment` | Daily pre-run/completed-today coaching state, 30-day weighted baselines, trajectory verdicts, and biomechanical limiter assessment. |
 | `SessionSynthesisCore+Load.swift` | `CumulativeDailyLoad`, `SessionSynthesisCore` (load helpers) | 48-hour quality stimulus check, weekly run count/minutes, daily cumulative load, and bounded drift lookup. |
+| `SessionSynthesisCore+DirectivePresentation.swift` | `SessionDirectivePresentation`, `SessionSynthesisCore.DirectivePresentation` | Pure presentation contract (`canonicalHeadline`, `fallbackBody`, `directiveCacheToken`) and contradiction reconciliation for Today's Directive cards. |
 | `SessionHorizonCore.swift` | `SessionHorizonCore` | Progressive long-run km scaling, steady-state split drift, dynamic max HR resolution, and continuous multi-day horizon synthesis. |
 | `SessionHorizonCore+Templates.swift` | `SessionHorizonCore` (`templateSpecForWeekday`) | Weekday training schedule templates and duration scaling rules. |
 | `SessionPlanCore.swift` | `SegmentRole`, `PrescribedStep`, `PrescribedSegment`, `SessionPlan`, `PrimerPlanInput`, `MainRunPlanInput`, `SessionPlanCore` | Unified multi-segment Watch session plan builder combining optional Primer and Main Run segments. |
@@ -154,7 +155,7 @@ Related entry points: [Root README](../../../README.md), [Assay Gate Script](../
 
 ## Key Invariants & Contracts
 
-- **Strict Directory Air-Gap**: Only `import Foundation` is permitted across all 51 files. Importing `HealthKit`, `SwiftData`, `CoreML`, `SwiftUI`, `OSLog`, or `FoundationModels` is forbidden and enforced by `./assay.sh` Gate 1.
+- **Strict Directory Air-Gap**: Only `import Foundation` is permitted across all 52 files. Importing `HealthKit`, `SwiftData`, `CoreML`, `SwiftUI`, `OSLog`, or `FoundationModels` is forbidden and enforced by `./assay.sh` Gate 1.
 - **Deterministic Time & Calendars**: Wall-clock `Date()` and `Calendar.current` are strictly forbidden (enforced by `./assay.sh` Gate 1b). Time-dependent APIs accept explicit `now: Date`, `DateInterval`, and `calendar: Calendar` parameters (defaulting to `Calendar(identifier: .gregorian)` where defaulted). `TemporalSnapshotCore` uses half-open intervals `[start, end)` so calendar weeks are disjoint and conservation of distance holds.
 - **Swift 6 Concurrency Posture**: Built with `swift-tools-version: 6.0` (`.iOS(.v17)`, `.macOS(.v14)`, `.watchOS(.v10)`) and `.enableUpcomingFeature("ApproachableConcurrency")` on both `RunalystCore` and `RunalystCoreTests`. Core exposes pure value types (`struct` / stateless `enum` namespaces) conforming to `Sendable` (zero `actor` or `@MainActor` declarations in `Sources/RunalystCore/`).
 - **Framboise & Treadmill Provenance**: When `FramboiseCore.calculateWorkingAverages` trims zero dead stops (`trimmed.count == originalBucketCount`), it preserves raw HealthKit totals/averages rather than re-summing buckets. Indoor runs pass through `TreadmillKinematicsCore` (median filtering + 25% clamping, > 5m calibration mutation reconciliation, incline decoupling flagging).
@@ -183,4 +184,4 @@ Gotchas observed in this package:
 - **Advisory >500 LOC files**: 15 files currently exceed 500 LOC (up to 970 LOC in `AdaptivePacingCore+Presentation.swift`). Do not compress or split artificially just to satisfy a numeric threshold—`assay.sh` Gate 3 will not fail on `>500`.
 - **Wall-clock regex in `assay.sh`**: Gate 1b greps literally for `Date()` and `Calendar.current`; even comments mentioning those exact tokens inside `RunalystCore/Sources/` will trip Gate 1b.
 - **Namespace typealias quirk**: `SessionSynthesisCore+Load.swift` defines top-level `public struct CumulativeDailyLoad` plus `extension SessionSynthesisCore { public typealias CumulativeDailyLoad = RunalystCore.CumulativeDailyLoad }` for backwards-compatible call sites.
-- **Test baseline**: `RunalystCoreTests` currently contains 346 test cases executed under Swift 6 (`ApproachableConcurrency`).
+- **Test baseline**: `RunalystCoreTests` currently contains 353 test cases executed under Swift 6 (`ApproachableConcurrency`).
